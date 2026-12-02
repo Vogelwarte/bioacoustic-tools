@@ -4,3 +4,7 @@ README.html
 .Rproj.user
 .RData
 .Rproj.user/
+
+SCORE/presets_library/metadata/*/plots/*.html
+SCORE/presets_library/metadata/*/plots/*_files/
+SCORE/presets_library/pages/*.html
