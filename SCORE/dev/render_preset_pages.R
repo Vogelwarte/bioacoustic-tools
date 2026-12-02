@@ -210,8 +210,8 @@ render_preset_page <- function(json_file, presets_dir) {
   head <- c(
     paste0("# ", trimws(val(p$title))), "",
     paste0("`", id, "` · ", authors, " · SCORE ", val(p$score_version)), "",
-    paste0("[⬇ Download the preset (.json, for the SCORE app)](", rel(json_file), ") · ",
-           "[← Back to catalogue](../README.md)"), "",
+    paste0("[<kbd>Download preset</kbd>](", rel(json_file), ") · ",
+           "[Back to catalogue](../README.md)"), "",
     paste0("> **Pilot data:** ", n_days, " days (", sa$period$first_date, " to ", sa$period$last_date, "), ",
            n_recorders(p), " recorder(s), ", val(an$reference$total_species %||% an$reference$total_species_24h),
            " species detected with continuous 24 h recording (", round(an$reference$continuous_24h_mean_daily_richness, 1),
