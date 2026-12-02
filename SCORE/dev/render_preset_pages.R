@@ -26,10 +26,10 @@
 # setwd("/Users/amandine.serrurier/Library/Mobile Documents/com~apple~CloudDocs/Documents/VoWa/shiny_App_raref/bioacoustic-tools/SCORE/presets_library")
 # # source("render_preset_pages.R")
 #  render_all_presets("presets")
-render_all_presets("/Users/amandine.serrurier/Library/Mobile Documents/com~apple~CloudDocs/Documents/VoWa/shiny_App_raref/bioacoustic-tools/SCORE/presets_library")
 
 
 library(ggplot2)
+
 
 # ---- small helpers -----------------------------------------------------------
 
@@ -94,6 +94,24 @@ details <- function(summary, body, open = FALSE)
 
 n_recorders <- function(p) p$sampling$recorders$n %||% p$sampling$recorders$n_units %||% NA
 
+# Data not recorded continuously over 24 h (e.g. nights only, or 1 min every 2 min):
+# results are relative to the reference recording, not to 24 h recording.
+# Rule: raw_recording of the preset does not contain "continuous 24".
+# A preset on a single species: the page speaks of "days with detection" instead of richness
+is_single <- function(p) length(p$species) == 1
+
+is_24h <- function(p) grepl("continuous 24", p$sampling$raw_recording %||% "continuous 24 h", ignore.case = TRUE)
+
+relabel_24h <- function(x) {
+  x <- gsub("continuous 24 h recording", "the reference recording", x, fixed = TRUE)
+  x <- gsub("with 24 h recording", "with the reference recording", x, fixed = TRUE)
+  x <- gsub("Richness (% of 24 h)", "Richness (% of reference)", x, fixed = TRUE)   # effort stays in % of 24 h
+  x <- gsub("\\(here: ([0-9.]+) % of 24 h\\)", "(here: \\1 % of the reference)", x)
+  x <- gsub("than 24 h recording", "than the reference recording", x, fixed = TRUE)
+  x <- gsub("| 24 h |", "| Reference |", x, fixed = TRUE)
+  x
+}
+
 reached <- function(p) Filter(function(z) !isFALSE(z$reached) && length(z$windows),
                               p$results$recommended_schedules)
 
@@ -114,7 +132,7 @@ plot_schedule <- function(p, file) {
   d$target <- factor(d$target, levels = rev(unique(d$target)))
   d$panel  <- factor(paste("Hours relative to", d$event), levels = unique(paste("Hours relative to", d$event)))
   zero <- unique(d[, c("panel", "event")])
-
+  
   g <- ggplot(d) +
     geom_vline(data = zero, aes(xintercept = 0), linetype = "dashed", colour = "#e0a400") +
     geom_text(data = zero, aes(x = 0, y = Inf, label = event), vjust = -0.5, size = 3.3, colour = "#9a7000") +
@@ -143,10 +161,11 @@ plot_curve <- function(p, file) {
                label = paste0(z$target_pct, " %"))))
   best <- if (length(recs)) recs[[1]]$richness_pct_of_24h / recs[[1]]$richness_pct_of_best * 100 else NA
   brk <- c(1, 5, 15, 30, 60, 120, 240, 480, 1440)
-
+  
   g <- ggplot(pf, aes(min_day, richness)) +
     geom_hline(yintercept = 100, colour = "grey30", linewidth = 0.4) +
-    annotate("text", x = min(pf$min_day), y = 100, label = "continuous 24 h recording",
+    annotate("text", x = min(pf$min_day), y = 100,
+             label = if (is_24h(p)) "continuous 24 h recording" else "reference recording",
              hjust = 0, vjust = -0.5, size = 3.2, colour = "grey30") +
     geom_step(colour = "grey55", linewidth = 0.6) +
     geom_point(colour = "grey55", size = 0.9) +
@@ -155,7 +174,9 @@ plot_curve <- function(p, file) {
     scale_x_log10(breaks = brk, labels = function(x) ifelse(x >= 60, paste0(x / 60, " h"), paste0(x, " min"))) +
     scale_y_continuous(limits = c(0, 105), breaks = seq(0, 100, 25), labels = function(y) paste0(y, " %")) +
     labs(x = "Recording time per day and recorder (log scale)",
-         y = "Mean daily species richness\n(% of 24 h recording)",
+         y = if (is_single(p)) "Days with detection\n(% of days detected with all data)" else
+           if (is_24h(p)) "Mean daily species richness\n(% of 24 h recording)" else
+             "Mean daily species richness\n(% of reference recording)",
          subtitle = "Grey: best schedule found for each recording time. Blue: recommended schedules.") +
     theme_minimal(base_size = 11) +
     theme(plot.background = element_rect(fill = "white", colour = NA), panel.grid.minor = element_blank())
@@ -168,22 +189,22 @@ plot_curve <- function(p, file) {
 
 # ---- one page ----------------------------------------------------------------
 
-render_preset_page <- function(json_file, library_dir) {
+render_preset_page <- function(json_file, presets_dir) {
   p  <- jsonlite::fromJSON(json_file, simplifyVector = FALSE)
   id <- p$preset_id
-  pages_dir <- file.path(library_dir, "pages")          # pages are written here
+  pages_dir <- file.path(presets_dir, "pages")
   dir.create(pages_dir, showWarnings = FALSE, recursive = TRUE)
   message("Rendering ", id)
-  rel <- function(f) paste0("../", sub(paste0("^", normalizePath(library_dir), "/?"), "", normalizePath(f)))
-
+  rel <- function(f) paste0("../", sub(paste0("^", normalizePath(presets_dir), "/?"), "", normalizePath(f)))
+  
   plot_schedule(p, file.path(pages_dir, paste0(id, "_schedule.png")))
   plot_curve(p,    file.path(pages_dir, paste0(id, "_curve.png")))
-
+  
   st <- p$study; sa <- p$sampling; cl <- p$classifier; an <- p$analysis
   n_days <- sa$period$n_days
   recs <- reached(p)
   targets <- vapply(recs, function(z) z$target_pct, 0)
-
+  
   # --- header ---------------------------------------------------------------
   authors <- val(vapply(p$contributors, function(a) a$name %||% "", ""))
   head <- c(
@@ -195,12 +216,12 @@ render_preset_page <- function(json_file, library_dir) {
            n_recorders(p), " recorder(s), ", val(an$reference$total_species %||% an$reference$total_species_24h),
            " species detected with continuous 24 h recording (", round(an$reference$continuous_24h_mean_daily_richness, 1),
            " species per day on average)."), "")
-
+  
   # --- recommended schedules --------------------------------------------------
   rec <- do.call(rbind, lapply(p$results$recommended_schedules, function(z) {
     if (isFALSE(z$reached)) return(data.frame(`Target` = paste0(z$target_pct, " %"), `Duty cycle` = "not reached",
-      `Time windows` = "–", `Recording per day` = "–", `Richness (% of 24 h)` = "–",
-      `Richness (% of best tested)` = "–", `Species never detected` = "–", check.names = FALSE))
+                                              `Time windows` = "–", `Recording per day` = "–", `Richness (% of 24 h)` = "–",
+                                              `Richness (% of best tested)` = "–", `Species never detected` = "–", check.names = FALSE))
     om <- z$omission
     data.frame(
       `Target` = paste0(z$target_pct, " %"),
@@ -214,7 +235,7 @@ render_preset_page <- function(json_file, library_dir) {
       check.names = FALSE)
   }))
   best24 <- if (length(recs)) round(recs[[1]]$richness_pct_of_24h / recs[[1]]$richness_pct_of_best * 100, 1) else NA
-
+  
   sec_rec <- c(
     "## Recommended schedules", "",
     paste0("For each target, the schedule that needs the **least recording** among the ",
@@ -231,7 +252,7 @@ render_preset_page <- function(json_file, library_dir) {
     paste0("![When to record](", id, "_schedule.png)"), "",
     paste0("*Each bar is a recording window of a recommended schedule (same data as the table). Positions are in hours relative to ",
            "sunrise or sunset, so the windows follow the change of day length; the duty cycle in brackets applies inside the bars.*"), "")
-
+  
   # --- omission -------------------------------------------------------------
   oms <- Filter(function(z) !is.null(z$omission), recs)
   sec_om <- c("## Species missed by each schedule", "")
@@ -247,11 +268,11 @@ render_preset_page <- function(json_file, library_dir) {
       paste0(z$target_pct, " % schedule: ", z$omission$species_never_detected, " species never detected"),
       if (length(z$omission$missed_species)) paste(unlist(z$omission$missed_species), collapse = ", ") else "_none_")))
     sec_om <- c(sec_om, md_table(om_tab), "",
-      "- **Species never detected**: detected at least once with 24 h recording during the pilot, but on no day with this schedule.",
-      "- **Mean daily omission**: on an average day, share of the species detected with 24 h recording that the schedule misses.",
-      "- Detections per species and per schedule are in the table *Species* below.", "", lists)
+                "- **Species never detected**: detected at least once with 24 h recording during the pilot, but on no day with this schedule.",
+                "- **Mean daily omission**: on an average day, share of the species detected with 24 h recording that the schedule misses.",
+                "- Detections per species and per schedule are in the table *Species* below.", "", lists)
   } else sec_om <- c(sec_om, "_Not available in this preset (created with an earlier version of SCORE)._", "")
-
+  
   # --- species --------------------------------------------------------------
   sec_sp <- character(0)
   if (length(p$species)) {
@@ -288,7 +309,7 @@ render_preset_page <- function(json_file, library_dir) {
         "- **Activity over the day**: detections per hour from 6 h before sunrise to 18 h after it; `┃` marks sunrise, `·` no detection.", "",
         md_table(spd)), open = TRUE))
   }
-
+  
   # --- curve ------------------------------------------------------------------
   sec_curve <- c(
     "## How many species for how much recording?", "",
@@ -296,7 +317,7 @@ render_preset_page <- function(json_file, library_dir) {
     paste0("*Each grey point is the best schedule found by SCORE for a given recording time per day (among ",
            format(an$n_candidates, big.mark = " "), " schedules tested). The curve shows how fast richness increases with recording time ",
            "and where adding recording time brings few additional species. Use it to choose a compromise other than the recommended targets.*"), "")
-
+  
   # --- context --------------------------------------------------------------
   sites <- if (length(st$sites)) paste(vapply(st$sites, function(s) paste0(s$name, " (", s$n_recorders, ")"), ""), collapse = ", ") else NULL
   habitat <- val(c(unlist(st$habitat$codes %||% st$habitat$code), st$habitat$description))
@@ -321,43 +342,61 @@ render_preset_page <- function(json_file, library_dir) {
   sec_ctx <- c("## Study context", "", md_table(ctx), "",
                if (!is.null(cl$note)) c(paste0("_Note: ", cl$note, "_"), "") else NULL,
                if (val(p$notes) != "–") c(paste0("_Notes: ", p$notes, "_"), "") else NULL)
-
+  
   # --- validation (optional) --------------------------------------------------
   v <- p$validation
   val_lines <- character(0)
   if (!is.null(v$temporal)) val_lines <- c(val_lines,
-    "**Temporal transfer** (90 % schedule applied to other days, same recorders):", "",
-    md_table(data.frame(
-      Test = c("Pilot days (in-sample)", "Later days of the season", "All other days of the season"),
-      `Richness (% of 24 h)` = paste0(c(val(v$temporal$in_sample_pct_of_24h), val(v$temporal$later_days_pct_of_24h),
-                                         val(v$temporal$all_other_days_pct_of_24h)), " %"),
-      check.names = FALSE)), "")
+                                           "**Temporal transfer** (90 % schedule applied to other days, same recorders):", "",
+                                           md_table(data.frame(
+                                             Test = c("Pilot days (in-sample)", "Later days of the season", "All other days of the season"),
+                                             `Richness (% of 24 h)` = paste0(c(val(v$temporal$in_sample_pct_of_24h), val(v$temporal$later_days_pct_of_24h),
+                                                                               val(v$temporal$all_other_days_pct_of_24h)), " %"),
+                                             check.names = FALSE)), "")
   if (!is.null(v$spatial)) {
     sp <- v$spatial
     rng <- function(x) if (is.null(x)) "–" else sprintf("%.1f %% (%.1f–%.1f)", x$mean, x$min, x$max)
     val_lines <- c(val_lines,
-      "**Spatial transfer** (schedule selected on some recorders, applied to others, same days):", "",
-      md_table(data.frame(
-        Test = c("Between sites (mean of both directions)", "Random recorder subsets", "Single recorder left out"),
-        `Richness (% of 24 h)` = c(
-          if (is.null(sp$between_sites)) "–" else paste0(round(mean(unlist(sp$between_sites)), 1), " %"),
-          rng(sp$random_10_to_4), rng(sp$leave_one_recorder_out)),
-        check.names = FALSE)), "")
+                   "**Spatial transfer** (schedule selected on some recorders, applied to others, same days):", "",
+                   md_table(data.frame(
+                     Test = c("Between sites (mean of both directions)", "Random recorder subsets", "Single recorder left out"),
+                     `Richness (% of 24 h)` = c(
+                       if (is.null(sp$between_sites)) "–" else paste0(round(mean(unlist(sp$between_sites)), 1), " %"),
+                       rng(sp$random_10_to_4), rng(sp$leave_one_recorder_out)),
+                     check.names = FALSE)), "")
   }
   if (!is.null(v$guidance)) val_lines <- c(val_lines, paste0("> ", v$guidance), "")
   if (!length(val_lines)) val_lines <- "_No validation provided with this preset._"
   sec_val <- c("## How well does it transfer?", "", val_lines, "")
-
+  
   # --- method -----------------------------------------------------------------
   dc <- an$duty_cycles
   cyc <- unlist(dc$cycle_min %||% c(dc$cycle_min_from, dc$cycle_min_to))
   sec_met <- c("## Method", "",
-    paste0("- Richness: ", val(an$richness_metric), "; ", val(an$spatial_pooling)),
-    paste0("- Duty cycles tested: ", dc$record_min, " min every ", min(cyc), " to ", max(cyc), " min"),
-    paste0("- Schedules tested: ", format(an$n_candidates, big.mark = " "),
-           " (duty cycles × time windows of the grid of Tab 3)"),
-    paste0("- Selection rule: ", val(an$selection_rule)), "")
-
+               paste0("- Richness: ", val(an$richness_metric), "; ", val(an$spatial_pooling)),
+               paste0("- Duty cycles tested: ", dc$record_min, " min every ", min(cyc), " to ", max(cyc), " min"),
+               paste0("- Schedules tested: ", format(an$n_candidates, big.mark = " "),
+                      " (duty cycles × time windows of the grid of Tab 3)"),
+               paste0("- Selection rule: ", val(an$selection_rule)), "")
+  
+  # --- target species activity (Tab 5), if provided --------------------------
+  sec_ta <- character(0)
+  ta <- p$target_activity
+  if (!is.null(ta) && length(ta$summary)) {
+    df <- do.call(rbind, lapply(ta$summary, function(z) data.frame(
+      `Duty cycle` = z$duty_cycle,
+      `Days with detection` = paste0(z$days_detected, " of ", z$n_days_pilot, " (", z$days_detected_pct, " %)"),
+      `Time bins with detection` = paste0(z$bins_detected_pct, " %"),
+      `First – last detection` = if (is.null(z$first_detection)) "–" else paste0(z$first_detection, " – ", z$last_detection),
+      Detections = z$detections, check.names = FALSE)))
+    fig <- file.path(dirname(json_file), "figures", "target_species_activity.png")
+    sec_ta <- c("## Activity of the target species", "",
+                paste0("Activity of ", paste(unlist(ta$species), collapse = ", "), " under several duty cycles (as Tab 5 of the app). ",
+                       "Time bins of ", ta$time_bin_min, " min; percentages are relative to all input data (first row)."), "",
+                md_table(df), "",
+                if (file.exists(fig)) c(paste0("![Target species activity](", rel(fig), ")"), "") else character(0))
+  }
+  
   # --- figures of the app -----------------------------------------------------
   sec_fig <- character(0)
   figs <- list.files(file.path(dirname(json_file), "figures"), pattern = "\\.png$", full.names = TRUE)
@@ -368,7 +407,8 @@ render_preset_page <- function(json_file, library_dir) {
       time_window_w1 = "Tab 3 – Richness by time window (window 1)",
       time_window_w2 = "Tab 3 – Richness by time window (window 2)",
       time_window_combined = "Tab 3 – Richness of combined windows",
-      multi_optimum = "Tab 4 – Multi-optimum: effort vs richness of all schedules tested")
+      multi_optimum = "Tab 4 – Multi-optimum: effort vs richness of all schedules tested",
+      target_species_activity = "Tab 5 – Activity of the target species under several duty cycles")
     key <- sub("\\.png$", "", basename(figs))
     figs <- figs[order(match(key, names(titles)))]; key <- sub("\\.png$", "", basename(figs))
     body <- unlist(lapply(seq_along(figs), function(i) c(
@@ -376,13 +416,65 @@ render_preset_page <- function(json_file, library_dir) {
     sec_fig <- c("## Figures from the SCORE app", "",
                  details("Show the original figures of this analysis", body))
   }
-
+  
   sec_cite <- c("## Cite", "", val(p$citation %||%
-    "Serrurier et al. (in revision) SCORE: a user-friendly application to optimise recording schedules in passive acoustic monitoring. Journal of Avian Biology."), "")
-
-  md <- c(head, sec_rec, sec_om, sec_sp, sec_curve, sec_ctx, sec_val, sec_met, sec_fig, sec_cite)
+                                     "Serrurier et al. (in revision) SCORE: a user-friendly application to optimise recording schedules in passive acoustic monitoring. Journal of Avian Biology."), "")
+  
+  # --- single species: simpler page (days with detection instead of richness) ---
+  if (is_single(p)) {
+    s1 <- p$species[[1]]; sp_name <- s1$common_name
+    ref_days <- s1$days_detected_24h
+    days_by  <- s1$days_detected_by_schedule %||% list()
+    head[length(head) - 1] <- paste0("> **Pilot data:** ", n_days, " days (", sa$period$first_date, " to ",
+                                     sa$period$last_date, "), ", n_recorders(p), " recorder(s). ", sp_name, " was detected on ", ref_days,
+                                     " of ", n_days, " days with all input data.")
+    rec1 <- do.call(rbind, lapply(p$results$recommended_schedules, function(z) {
+      if (isFALSE(z$reached)) return(data.frame(Target = paste0(z$target_pct, " %"), `Duty cycle` = "not reached",
+                                                `Time windows` = "–", `Recording per day` = "–", `Days with detection` = "–", check.names = FALSE))
+      d <- days_by[[paste0(z$target_pct, "%")]]
+      data.frame(
+        Target = paste0(z$target_pct, " %"),
+        `Duty cycle` = fmt_duty(z$duty_cycle$label),
+        `Time windows` = paste(vapply(z$windows, fmt_window, ""), collapse = "<br>"),
+        `Recording per day` = paste0(round(z$recording_h_per_day * 60), " min"),
+        `Days with detection` = paste0(if (is.null(d)) "–" else d, " of ", ref_days, " (", z$richness_pct_of_24h, " %)"),
+        check.names = FALSE)
+    }))
+    sec_rec <- c(
+      "## Recommended schedules", "",
+      paste0("For each target, the schedule that needs the **least recording** to detect ", sp_name,
+             " on at least this share of the days on which it was detected with all input data (",
+             format(an$n_candidates, big.mark = " "), " schedules tested)."), "",
+      md_table(rec1), "",
+      details("How to read this table", c(
+        paste0("- **Target**: share of the days with a detection of ", sp_name, " (with all input data) that the schedule must keep."),
+        "- **Duty cycle**: how to record *inside* the time windows. *Continuous* = record without pause; *1 min every 7 min* = record 1 min, pause 6 min.",
+        "- **Time windows**: relative to sunrise or sunset, so that they follow the season. Clock times (≈) are only indicative: they use the mean sunrise/sunset of the pilot days.",
+        "- **Recording per day**: per recorder.",
+        "- **Days with detection**: pilot days on which the schedule detects the species, out of the days on which it was detected with all input data.",
+        "- These schedules show how little recording is needed to confirm the **presence** of the species on a given day. They do not show how well its calling **activity** is captured: see the next section.")),
+      tail(sec_rec, 4))
+    sec_om <- character(0)
+    sec_sp <- c(
+      "## Detections", "",
+      paste0("- ", sp_name, ": ", val(s1$n_detections %||% s1$n_detection_minutes), " detections with ", val(cl$name),
+             if (val(s1$confidence$mean) != "–") paste0(" (mean confidence ", s1$confidence$mean, ")") else "", "."),
+      paste0("- Detected on ", ref_days, " of ", n_days, " pilot days with all input data."),
+      paste0("- Activity over the day, from 6 h before to 18 h after sunrise (`┃` marks sunrise, `·` no detection): ",
+             sparkline(unlist(s1$activity_share_by_hour_from_sunrise %||% s1$activity_profile_h_from_sunrise$share))), "")
+    sec_curve <- c(
+      "## How much recording for how many days with detection?", "",
+      paste0("![Effort curve](", id, "_curve.png)"), "",
+      paste0("*Each grey point is the best schedule found by SCORE for a given recording time per day (among ",
+             format(an$n_candidates, big.mark = " "), " schedules tested): the share of days on which the species is still detected.*"), "")
+    sec_met[3] <- paste0("- Measure: share of pilot days on which the species is detected (daily richness of a single species = 0 or 1); ",
+                         val(an$spatial_pooling))
+  }
+  
+  md <- c(head, sec_rec, sec_ta, sec_om, sec_sp, sec_curve, sec_ctx, sec_val, sec_met, sec_fig, sec_cite)
+  if (!is_24h(p)) md <- relabel_24h(md)        # data not recorded continuously over 24 h
   writeLines(md, file.path(pages_dir, paste0(id, ".md")), useBytes = TRUE)
-
+  
   r90 <- Filter(function(z) z$target_pct == 90, recs)
   data.frame(
     preset_id = id, title = trimws(val(p$title)), country = val(st$country),
@@ -395,29 +487,22 @@ render_preset_page <- function(json_file, library_dir) {
 
 # ---- catalogue ---------------------------------------------------------------
 
-# library_dir: the library folder (e.g. "preset_library"), NOT its "presets" subfolder.
-# Reads  <library_dir>/presets/**.json
-# Writes <library_dir>/pages/, <library_dir>/README.md, <library_dir>/index.csv
-render_all_presets <- function(library_dir = "preset_library") {
-  input_dir <- file.path(library_dir, "presets")
-  if (!dir.exists(input_dir))
-    stop("Folder '", input_dir, "' not found. Give the library folder (e.g. 'preset_library'), ",
-         "which must contain a 'presets' subfolder with the presets.")
-  files <- list.files(input_dir, pattern = "\\.json$", full.names = TRUE, recursive = TRUE)
+render_all_presets <- function(presets_dir = "presets") {
+  files <- list.files(presets_dir, pattern = "\\.json$", full.names = TRUE, recursive = TRUE)
   files <- files[!grepl("(^|/)pages/", files)]
-  if (!length(files)) stop("No .json preset in ", input_dir)
-  idx <- do.call(rbind, lapply(files, render_preset_page, library_dir = library_dir))
+  if (!length(files)) stop("No .json preset in ", presets_dir)
+  idx <- do.call(rbind, lapply(files, render_preset_page, presets_dir = presets_dir))
   idx <- idx[order(idx$country, idx$first_date), ]
-  write.csv(idx, file.path(library_dir, "index.csv"), row.names = FALSE)
-
+  write.csv(idx, file.path(presets_dir, "index.csv"), row.names = FALSE)
+  
   tab <- data.frame(
     Preset = paste0("[", idx$title, "](pages/", idx$preset_id, ".md)"),
     Country = idx$country, Habitat = idx$habitat, Timing = idx$timing,
     Start = idx$first_date, Days = idx$n_days, Recorders = idx$n_recorders,
     `90 % target reached with` = ifelse(is.na(idx$min_day_90), "–",
-                                       paste0(idx$min_day_90, " min/day (", idx$duty_90, ")")),
+                                        paste0(idx$min_day_90, " min/day (", idx$duty_90, ")")),
     check.names = FALSE)
-
+  
   md <- c(
     "# SCORE preset library", "",
     "Recording schedules optimised with [SCORE](../README.md) and shared by users.",
@@ -428,7 +513,10 @@ render_all_presets <- function(library_dir = "preset_library") {
     "1. In SCORE, open the tab **6. Share results**, fill in the form and download the preset (.zip).",
     "2. Open a new issue with the template **Submit a SCORE preset** and attach the .zip, or send it by e-mail.",
     "3. After a quick check, it is added here and archived with a DOI at each release.", "")
-  writeLines(md, file.path(library_dir, "README.md"), useBytes = TRUE)
-  message("Done: ", nrow(idx), " preset(s). Catalogue: ", normalizePath(file.path(library_dir, "README.md")))
+  writeLines(md, file.path(presets_dir, "README.md"), useBytes = TRUE)
+  message("Done: ", nrow(idx), " preset(s) -> ", normalizePath(presets_dir))
   invisible(idx)
 }
+
+
+render_all_presets("/Users/amandine.serrurier/Library/Mobile Documents/com~apple~CloudDocs/Documents/VoWa/shiny_App_raref/bioacoustic-tools/SCORE/presets_library")
