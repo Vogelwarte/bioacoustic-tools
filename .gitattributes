@@ -1,0 +1,3 @@
+# Language statistics on GitHub: ignore exported plots and their web libraries
+*.html linguist-detectable=false
+SCORE/presets_library/metadata/** linguist-vendored
