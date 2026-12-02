@@ -216,6 +216,10 @@ render_preset_page <- function(json_file, presets_dir) {
            n_recorders(p), " recorder(s), ", val(an$reference$total_species %||% an$reference$total_species_24h),
            " species detected with continuous 24 h recording (", round(an$reference$continuous_24h_mean_daily_richness, 1),
            " species per day on average)."), "")
+  # detections not checked manually unless "detections_checked": true in the preset JSON
+  checked <- isTRUE(p$detections_checked)
+  if (!checked) head <- c(head,
+    "> **Caution: unvalidated detections.** This preset is based on raw classifier detections that were not checked manually and may contain many false positives. It illustrates the SCORE workflow and should not be used as a recording guideline for this habitat.", "")
   
   # --- recommended schedules --------------------------------------------------
   rec <- do.call(rbind, lapply(p$results$recommended_schedules, function(z) {
@@ -482,6 +486,7 @@ render_preset_page <- function(json_file, presets_dir) {
     first_date = sa$period$first_date, n_days = n_days, n_recorders = n_recorders(p),
     min_day_90 = if (length(r90)) round(r90[[1]]$recording_h_per_day * 60) else NA,
     duty_90 = if (length(r90)) fmt_duty(r90[[1]]$duty_cycle$label) else NA,
+    detections = if (checked) "Validated" else "Unvalidated",
     stringsAsFactors = FALSE)
 }
 
@@ -499,6 +504,7 @@ render_all_presets <- function(presets_dir = "presets") {
     Preset = paste0("[", idx$title, "](pages/", idx$preset_id, ".md)"),
     Country = idx$country, Habitat = idx$habitat, Timing = idx$timing,
     Start = idx$first_date, Days = idx$n_days, Recorders = idx$n_recorders,
+    Detections = idx$detections,
     `90 % target reached with` = ifelse(is.na(idx$min_day_90), "–",
                                         paste0(idx$min_day_90, " min/day (", idx$duty_90, ")")),
     check.names = FALSE)
@@ -507,6 +513,7 @@ render_all_presets <- function(presets_dir = "presets") {
     "# SCORE preset library", "",
     "Recording schedules optimised with [SCORE](../README.md) and shared by users.",
     "Click a preset to see its recommended schedules, the species missed by each schedule, the study context and validation.", "",
+    "**Caution:** presets marked *Unvalidated* are based on raw classifier detections that were not checked manually and may contain many false positives. They illustrate the workflow and are not recording guidelines.", "",
     paste0("**", nrow(idx), " preset(s)** · last update ", Sys.Date()), "",
     md_table(tab), "",
     "## Share your own preset", "",
