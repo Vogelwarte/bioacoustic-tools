@@ -1,12 +1,13 @@
 # =============================================================================
-# preset_functions.R  --  SCORE presets (shareable summary of an analysis)
-# Paste at the END of functions.R (or source() it after functions.R).
-# Needs: data.table, lubridate, jsonlite
+# preset_functions.R
+# SCORE presets: shareable summary of an analysis (Tab 6 of SCORE.R and
+# CHAPTER C of dev/SCORE_batch&validation.R). Sourced after functions.R.
+# Needs: data.table, lubridate, jsonlite, ggplot2
 # =============================================================================
 
 SCORE_PRESET_SCHEMA <- "0.2"
 
-# ---- Vocabularies for the form ----------------------------------------------
+# ---- Vocabularies for the form ----
 
 OBJECTIVES <- c("community (species richness)" = "community",
                 "target species" = "target species")      # users can also type their own
@@ -101,8 +102,12 @@ EUNIS_L1 <- c(
   "X - Habitat complexes"                                 = "X"
 )
 
+# ---- Helpers ----
+
+# Minutes after midnight -> "hh:mm"
 minutes_to_hm <- function(m) sprintf("%02d:%02d", (round(m) %/% 60) %% 24, round(m) %% 60)
 
+# Coordinates rounded to a grid of 'precision' degrees (NULL if no precision)
 round_coord <- function(x, precision) {
   if (is.null(precision) || is.na(precision)) return(NULL)
   round(round(x / precision) * precision, 6)
@@ -149,31 +154,22 @@ schedule_to_list <- function(r, n_days, n_rec, ref24, ev1, ev2, mean_ref1, mean_
        mean_daily_richness  = round(r$richness, 2))
 }
 
-# -----------------------------------------------------------------------------
-# Build the preset (a nested list, written to JSON by write_score_preset)
-#   meta      : list of form fields (see SCORE.R, Tab "Share results")
+# ---- Build the preset ----
+#
+# Preset = nested list, written to JSON by write_score_preset()
+#   meta      : form fields (SCORE.R, Tab 6)
 #   settings  : list of analysis settings (inputs of Tabs 1-4)
 #   dt        : working detections (dt_raw): species, conf, recorder, date, minute_of_day
 #   combo     : Multi-optimum table (multi_combo())
 #   solar     : solar table (recorder, date, dawn, sunrise, sunset, dusk)
 #   schedules : Tab 2 schedules (values$schedules)
-# -----------------------------------------------------------------------------
-# The preset is built in two steps, so that the app does not recompute the results each time
-# a form field changes: build_preset_core() (results, slow) + add_preset_meta() (form, instant).
-build_score_preset <- function(meta, settings, dt, combo, solar, schedules,
-                               targets = c(75, 80, 85, 90, 95),
-                               include_pareto = TRUE, include_species = TRUE,
-                               species_min_conf = 0, score_version = "unknown") {
-  core <- build_preset_core(settings, dt, combo, solar, schedules, targets, include_pareto,
-                            include_species, species_min_conf, score_version)
-  add_preset_meta(core, meta, settings)
-}
-
+#
+# Built in two steps, so that the results are not recomputed each time a form field
+# changes: build_preset_core() (results, slow), then add_preset_meta() (form, instant).
 build_preset_core <- function(settings, dt, combo, solar, schedules,
                               targets = c(75, 80, 85, 90, 95),
                               include_pareto = TRUE, include_species = TRUE,
                               species_min_conf = 0, score_version = "unknown") {
-  meta <- list()   # form fields are added later by add_preset_meta()
   dt <- as.data.table(dt); dt[, date := as.Date(date)]
   combo <- as.data.table(combo)
   dates <- sort(unique(dt$date)); n_days <- length(dates); n_rec <- uniqueN(dt$recorder)
@@ -340,21 +336,15 @@ add_preset_meta <- function(core, meta, settings) {
       "sampling", "classifier", "analysis", "results", "validation", "species", "notes")]
 }
 
+# ---- Write the preset ----
+
 write_score_preset <- function(preset, file) {
   writeLines(jsonlite::toJSON(preset, auto_unbox = TRUE, pretty = TRUE, null = "null", na = "null", digits = NA), file)
   invisible(file)
 }
 
-# Writes the preset as a .zip: <preset_id>/<preset_id>.json + <preset_id>/figures/*.png
+# Preset saved as a .zip: <preset_id>/<preset_id>.json + <preset_id>/figures/*.png
 # plots: named list of ggplot objects (figures of the app); NULL elements are skipped
-APP_FIGURES <- c(
-  duty_cycle_rarefaction = "Tab 2 - Richness by duty cycle (bootstrap)",
-  duty_cycle_missed_species = "Tab 2 - Species missed by duty cycle",
-  time_window_w1 = "Tab 3 - Richness by time window (window 1)",
-  time_window_w2 = "Tab 3 - Richness by time window (window 2)",
-  time_window_combined = "Tab 3 - Richness of combined windows",
-  multi_optimum = "Tab 4 - Multi-optimum: effort vs richness of all candidate schedules")
-
 write_score_preset_zip <- function(preset, plots, file) {
   id  <- preset$preset_id
   tmp <- tempfile("preset_"); dir.create(file.path(tmp, id, "figures"), recursive = TRUE)

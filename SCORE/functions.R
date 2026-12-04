@@ -1,7 +1,18 @@
-# ---- Helper Utilities ----
+# =============================================================================
+# functions.R
+# Helper functions of the SCORE app (SCORE.R), also used by dev/SCORE_batch&validation.R
+#   - input checks and file paths (Tab 1)
+#   - recording windows and duty-cycle schedules (Tabs 2-5)
+#   - species richness of a schedule
+#   - date/time read from the file names (Tab 1)
+# Needs: data.table, lubridate, dplyr, stringr
+# =============================================================================
+
+# ---- Shiny helpers ----
 # Always use shiny's validate()/need(), even if another package (e.g. jsonlite) is loaded
 validate <- shiny::validate
 need     <- shiny::need
+
 # ---- Input validation ----
 
 
@@ -70,52 +81,7 @@ split_path_matrix_preview <- function(x, sep = "/", n_preview = 20L) {
   split_path_matrix(x, sep = sep)
 }
 
-#Erase filters
-
 # ---- Time-window utilities ----
-
-# Split a recording window that may span midnight into at most two segments,
-# each anchored to the correct calendar date.
-#
-# Arguments:
-#   date      – reference Date
-#   start_min – window start in minutes from midnight (may exceed 0–1440)
-#   end_min   – window end   in minutes from midnight (may exceed 0–1440)
-#
-# Returns a data.table with columns: date, start_min, end_min.
-split_window_across_days <- function(date, start_min, end_min) {
-  
-  s_shift <- start_min %/% 1440
-  e_shift <- end_min   %/% 1440
-  
-  s_mod <- start_min %% 1440
-  e_mod <- end_min   %% 1440
-  
-  # Both endpoints fall on the same relative day
-  if (s_shift == e_shift) {
-    return(data.table(
-      date      = as.Date(date) + s_shift,
-      start_min = s_mod,
-      end_min   = e_mod
-    ))
-  }
-  
-  # Window crosses midnight: two segments
-  data.table(
-    date      = c(as.Date(date) + s_shift, as.Date(date) + e_shift),
-    start_min = c(s_mod, 0L),
-    end_min   = c(1440L, e_mod)
-  )
-}
-
-# Test whether a recording block [start_min, end_min] falls within a recording
-# window [win_start, win_end]. Handles windows that overflow into the next day
-# (win_end > 1440) or the previous day (win_start < 0).
-#
-# win_start and win_end are treated as scalars (first element used).
-# start_min / end_min may be vectors.
-
-
 # Test whether a recording block [start_min, end_min] falls within a recording
 # window [win_start, win_end]. Bounds can differ per row (e.g. one window per
 # day, following sunrise/sunset). Handles windows that overflow into the next
@@ -140,41 +106,6 @@ block_in_window <- function(start_min, end_min, win_start, win_end) {
   
   out
 }
-
-
-
-# block_in_window <- function(start_min, end_min, win_start, win_end) {
-#   
-#   # Enforce scalar window bounds
-#   win_start <- win_start[1]
-#   win_end   <- win_end[1]
-#   
-#   # Normal case: window stays within a single day
-#   if (win_start >= 0 && win_end <= 1440) {
-#     return(start_min >= win_start & end_min <= win_end)
-#   }
-#   
-#   # Window overflows into the next day
-#   if (win_end > 1440) {
-#     return(
-#       (start_min >= pmax(0, win_start) & end_min <= 1440) |
-#         (start_min >= 0 & end_min <= (win_end - 1440))
-#     )
-#   }
-#   
-#   # Window starts before midnight of the previous day
-#   if (win_start < 0) {
-#     return(
-#       (start_min >= (1440 + win_start) & end_min <= 1440) |
-#         (start_min >= 0 & end_min <= pmin(1440, win_end))
-#     )
-#   }
-#   
-#   return(rep(FALSE, length(start_min)))
-# }
-
-
-
 # ---- Schedule generation ----
 
 # Build a duty-cycle recording schedule aligned to solar events.
@@ -192,8 +123,8 @@ block_in_window <- function(start_min, end_min, win_start, win_end) {
 #   length_morning      – if > 0, use a fixed window duration (hours) instead of end_event
 #   period              – duty-cycle period in minutes
 #   duty_duration       – recording block length in minutes (must be ≤ period)
-#   nb_duty             – number of duty blocks per period (currently kept for API
-#                         compatibility; expansion handled by the caller)
+#   nb_duty             – blocks per period; > 1 repeats each block (different starts
+#                         only with random_start = TRUE)
 #   random_start        – if TRUE, randomise the block start within each period
 #   record_24h          – if TRUE, record continuously (00:00–24:00) regardless of events
 #
@@ -471,13 +402,9 @@ compute_richness <- function(dt, schedule,
 }
 
 
-
-# =============================================================================
-# File-name timestamps: user-defined format and time zone
-# (reviewer comment L152). Paste at the END of functions.R.
-# Default = current behaviour (YYYYMMDD_HHMMSS, read in the study time zone).
-# Needs: lubridate
-# =============================================================================
+# ---- File-name timestamps ----
+# Date and time of each file read from its name, in a format chosen by the user.
+# Default: YYYYMMDD_HHMMSS read in the study time zone.
 
 DEFAULT_FN_FORMAT <- "%Y%m%d_%H%M%S"
 
@@ -559,5 +486,4 @@ parse_file_timestamp <- function(filename, fmt = DEFAULT_FN_FORMAT, tz_files = "
   i <- match(filename, uf)
   data.frame(text = txt[i], start = start[i], date = date[i], stringsAsFactors = FALSE)
 }
-
 

@@ -1,17 +1,24 @@
-#=============================================================================#
-# SHINY_APP_RAREFACTION.R
-# Acoustic Sampling Rarefaction — Shiny Application
+# =============================================================================
+# SCORE.R
+# SCORE: optimise recording schedules in passive acoustic monitoring (Shiny app)
+# Online version: https://vogelwarte.shinyapps.io/SCORE_online/
 #
-# Tabs:
-#   1. Data import      – load & filter BirdNET output files
-#   2. Duty cycle       – rarefaction across duty-cycle periods
-#   3. Time window      – rarefaction across recording window start / duration
-#   4. Multi optimum    – combined duty-cycle × time-window Pareto optimum
-#   5. Target species   – temporal activity heatmap for focal species
-#   User Guide          – in-app documentation
-# =============================================================================#
+# Tabs
+#   1. Data import     import BirdNET tables, read timestamps, filter, coordinates
+#   2. Duty cycle      richness vs duty cycle (bootstrap over days), missed species
+#   3. Time window     richness vs window start and duration (one or two windows)
+#   4. Multi optimum   duty cycle x time window, Pareto front, battery autonomy
+#   5. Target species  activity of focal species under each duty cycle
+#   6. Share results   analysis saved as a SCORE preset (.zip)
+#   User Guide         in-app documentation
+#
+# Helper functions: functions.R (import, schedules, richness)
+#                   preset_functions.R (presets, Tab 6)
+# =============================================================================
 
-# Libraries ----
+# Setup ----
+
+## Libraries ----
 
 library(shiny)
 library(shinythemes)
@@ -26,23 +33,21 @@ library(plotly)
 library(stringr)
 library(metR)
 
-
-
-# https://vogelwarte.shinyapps.io/SCORE_online/
-# # Shiny options ----
+## Shiny options ----
 
 options(
   shiny.maxRequestSize  = 8 * 1024^3,   # 8 GB upload limit
   future.globals.maxSize = 8 * 1024^3   # 8 GB limit for parallel processing
 )
 
-# Load functions ----
+## Helper functions and app version ----
 source("functions.R")
 source("preset_functions.R")  
 SCORE_VERSION <- "1.1.0" 
 
 
-# Recorder battery specifications----
+## Recorder battery specifications ----
+# Nominal battery life (h) for continuous recording with new batteries (Tab 4)
 battery_specs <- data.frame(
   recorder   = c("Song Meter Micro 2", "Song Meter Mini 2 AA", "Song Meter Mini 2 Li-ion",
                  "Song Meter SM4", "Song Meter SM5", "Song Meter SM5", "AudioMoth"),
@@ -57,17 +62,6 @@ battery_specs <- data.frame(
                  "Hill et al. 2019, HardwareX"),
   stringsAsFactors = FALSE
 )
-# battery_specs <- data.frame(
-#   recorder     = c("SMMicro 2", "SMMini 2", "SMMini 2", "SM4", "SM5", "AudioMoth -v1.2.0"),
-#   nb_battery   = c(4, 8, 6, 4, 11, 3),
-#   battery_type = c("AA", "AA", "lithium", "4D alkaline", "lithium", "AA"),
-#   duration_h   = c(280, 530, 1330, 310, 1710, 189)
-# )
-# battery_specs$code <- paste0(
-#   gsub(" ", "", battery_specs$recorder), "_",
-#   battery_specs$nb_battery,
-#   substr(battery_specs$battery_type, 1, 2)
-# )
 
 
 # UI ----
@@ -108,7 +102,7 @@ ui <- fluidPage(
   
   tabsetPanel(
     
-    ## TAB 1 UI Data import----
+    ## Tab 1 UI: Data import ----
     tabPanel(
       "1. Data import",
       sidebarLayout(
@@ -121,32 +115,10 @@ ui <- fluidPage(
             accept  = c(".csv", ".txt", ".zip"),
             multiple = TRUE
           ),
-          
-          # tags$details(
-          #   tags$summary(strong("File name date/time format (optional)")),
-          #   selectInput("fn_time_format", "Date/time format in the file names",
-          #               choices = FILENAME_TIME_FORMATS, selected = "%Y%m%d_%H%M%S"),
-          #   conditionalPanel(
-          #     "input.fn_time_format == 'custom'",
-          #     textInput("fn_time_custom", "Custom format", value = "%Y%m%d_%H%M%S"),
-          #     helpText("Codes: %Y year (4 digits), %y year (2 digits), %m month, %d day, %j day of year,",
-          #              "%H hour, %M minute, %S second, %z UTC offset (e.g. +0200).",
-          #              "Other characters are matched as written.",
-          #              "Example: REC_2023-06-01_050000.wav -> %Y-%m-%d_%H%M%S")
-          #   ),
-          #   selectizeInput("fn_tz", "Time zone of the times in the file names",
-          #                  choices = c("Same as study time zone (below)" = "same", "UTC" = "UTC",
-          #                              setdiff(OlsonNames(), "UTC")),
-          #                  selected = "same",
-          #                  options = list(maxOptions = 1000)),
-          #   helpText("Check your recorder settings: AudioMoth names files in UTC by default,",
-          #            "Song Meters use the time set on the recorder. A wrong time zone shifts all",
-          #            "times relative to sunrise and sunset. Ignored if the format contains %z."),
-          #   uiOutput("fn_time_check")
-          # ),
           br(),
           actionButton("load_data", "IMPORT AND PREVIEW"),
           hr(),
+          # Date/time in the file names: format and time zone
           h4("File name date/time format (optional)"),
           uiOutput("fn_time_check"),
           selectInput("fn_time_format", "Date/time format in the file names",
@@ -168,6 +140,7 @@ ui <- fluidPage(
           
           hr(),
           
+          # Site and recorder names from the folders of Begin.Path
           h4("Path parsing (optional)"),
           div(
             style = "overflow-x: auto; max-width: 100%;",
@@ -192,13 +165,6 @@ ui <- fluidPage(
           
           h4("Filter data"),
           numericInput("min_conf", "Min confidence", value = 0, min = 0, max = 1, step = 0.01),
-          # dateRangeInput(
-          #   "date_subset",
-          #   "Select time window"
-          #   # ,
-          #   # start = "2024-06-01",
-          #   # end   = "2024-06-09"
-          # ),
           uiOutput("site_ui"),
           uiOutput("rec_ui"),
           uiOutput("year_ui"),
@@ -214,6 +180,7 @@ ui <- fluidPage(
           
           hr(),
           
+          # Coordinates and time zone, used for the solar events
           h4("Recorder coordinates"),
           radioButtons(
             "coord_mode",
@@ -254,7 +221,7 @@ ui <- fluidPage(
         )
       )
     ),
-    ## TAB2: UI Duty cycle ----
+    ## Tab 2 UI: Duty cycle ----
     tabPanel(
       "2. Duty cycle",
       fluidRow(
@@ -262,11 +229,9 @@ ui <- fluidPage(
           width = 3,
           sidebarPanel(
             
-            ## Recording schedule ----
-            ## 24h recording option ----
+            # Recording window: 24 h, or one or two windows set by solar events
             checkboxInput("record_24h", "Continuous 24h recording", FALSE),
             
-            ## Recording schedule ----
             conditionalPanel(
               condition = "input.record_24h == false",
               
@@ -277,7 +242,7 @@ ui <- fluidPage(
                   style = "cursor: pointer; margin-bottom: 10px;"
                 ),
                 
-                ## Main daily window ----
+                # Window 1
                 tags$div(
                   tags$b("Main daily window"),
                   style = "display: block; margin-bottom: 8px; color: #555;"
@@ -291,7 +256,7 @@ ui <- fluidPage(
                 
                 tags$hr(style = "margin-top: 15px; margin-bottom: 15px;"),
                 
-                ## Second daily window ----
+                # Window 2 (optional)
                 tags$div(
                   tags$b("Second daily window"),
                   style = "display: block; margin-bottom: 8px; color: #555;"
@@ -313,7 +278,7 @@ ui <- fluidPage(
             ),
            
             
-            ## Duty cycle parameters ----
+            # Duty cycles tested: from Min to Max cycle, by Step
             tags$details(
               open = TRUE,
               tags$summary(
@@ -329,7 +294,7 @@ ui <- fluidPage(
             
             br(),
             
-            ## Other parameters ----
+            # Bootstrap, run and export
             numericInput("B_temporal",      "Bootstrap",  value = 200, min = 1, step = 1),
             checkboxInput("show_summary",   "Show average + CI", TRUE),
             
@@ -372,13 +337,14 @@ ui <- fluidPage(
     ),
   
     
-    ## TAB3: UI Time window ----
+    ## Tab 3 UI: Time window ----
     tabPanel(
       "3. Time window",
       fluidRow(
         column(
           width = 3,
           sidebarPanel(
+            # Window 1: grid of start offsets x durations around a reference event
             selectInput(
               "grid_event",
               "Reference event",
@@ -395,6 +361,7 @@ ui <- fluidPage(
             numericInput("grid_dur_max",    "Max duration (hours)",           value =  8,  step = 0.25),
             numericInput("grid_dur_step",   "Duration step (hours)",          value =  0.5, step = 0.25),
             
+            # Window 2 (optional): same grid around its own reference event
             checkboxInput("use_window2_grid", "Add second daily window", FALSE),
             conditionalPanel(
               condition = "input.use_window2_grid == true",
@@ -422,6 +389,7 @@ ui <- fluidPage(
                          style = "background-color: #728FCE; color: white; font-size: 12px; padding: 4px 8px; border: none;"),
             downloadButton("dl_window", "Download time-window results (.csv)"), 
             width = 12,
+            # Best W1 and W2 windows kept per duration before combining them
             numericInput(
               "top_n_combined",
               "Keep top combined windows",
@@ -445,7 +413,7 @@ ui <- fluidPage(
       )
     ),
     
-    ## TAB4: UI Multi optimum ----
+    ## Tab 4 UI: Multi optimum ----
     tabPanel(
       "4. Multi optimum",
       fluidRow(
@@ -470,6 +438,7 @@ ui <- fluidPage(
         )
       ),
       
+      # Battery autonomy of the schedule clicked on the plot
       fluidRow(
         column(
           width = 12,
@@ -487,18 +456,18 @@ ui <- fluidPage(
       )
     ),
     
-    ## Tab 5: UI Target species activity ----
+    ## Tab 5 UI: Target species activity ----
     tabPanel(
       "5. Target species activity",
       sidebarLayout(
         sidebarPanel(
           width = 2,
+          # Target species and duty cycles to compare
           selectizeInput("target_species", "Target species", choices = NULL, multiple = TRUE),
           numericInput("target_period_min",      "Cycle min",             1,  min = 1),
           numericInput("target_period_max",      "Cycle max",            60,  min = 1),
           numericInput("target_period_step",     "Cycle step",            5,  min = 1),
           numericInput("target_duty_duration",   "Duty duration (min)",    1,  min = 1),
-          numericInput("target_nb_duty",         "Number of duty per cycle", 1, min = 1),
           selectInput(
             "time_resolution",
             "Time resolution plot",
@@ -518,7 +487,7 @@ ui <- fluidPage(
       )
     ),
     
-    ## Tab 6: UI Share results (SCORE preset) ----
+    ## Tab 6 UI: Share results (SCORE preset) ----
     tabPanel(
       "6. Share results",
       sidebarLayout(
@@ -533,10 +502,7 @@ ui <- fluidPage(
                    " (Issues > 'Submit a SCORE preset') or send it by e-mail to ",
                    tags$a(href = "mailto:amandine.serrurier@vogelwarte.ch", "amandine.serrurier@vogelwarte.ch"),
                    "."),
-          # h4("Share your results as a SCORE preset"),
-          # helpText("Run Tabs 2, 3 and 4 first. Analysis settings and results are filled in automatically;",
-          #          "please describe your study below."),
-          # 
+          # Form fields, stored in the preset (preset_meta() in the server)
           tags$details(open = "open", tags$summary(strong("1. Contributor")),
                        textInput("ps_name",        "Name"),
                        textInput("ps_affiliation", "Affiliation"),
@@ -605,13 +571,13 @@ ui <- fluidPage(
       )
     ),
     
-    # TAB User Guide ----
+    ## User guide UI ----
     tabPanel(
       "User Guide",
       fluidPage(
         tags$head(
           
-          ##User guide CSS styles ----
+          ### CSS styles ----
           tags$style(HTML("
             .guide-main {
               background-color: #2b2b2b;
@@ -660,7 +626,7 @@ ui <- fluidPage(
             }
           "))
         ),
-        ##Application overview ----
+        ### Overview ----
         h2("Application overview"),
         
         div(
@@ -705,8 +671,6 @@ ui <- fluidPage(
                 tags$ol(
                   tags$li("In each Tab, you can download data table associated with analysis and ggplot object. They will appear
                           in the global environement after closing the app."),
-                  # tags$li("In tabs refereing to recording effort, the effort of candidate schedule effort will be associated with battery life of some common recorders
-                  #         for wildlife ans associated battery set. Informations about battery life are found on the website of each recorder.")
                   tags$li("In Tab 4, click on a point of the plot to see the battery autonomy of this schedule",
                           "for common recorders (nominal values from the manufacturers' documentation or published tests).")
                 )
@@ -714,17 +678,21 @@ ui <- fluidPage(
             ),
             column(
               width = 5,
+              # Workflow figure (reduced copy of workflow.png); click opens it full size
               div(
                 class = "guide-img-box",
-                tags$img(src = "scheme_dark.png", style = "width: 80%; height: auto; border-radius: 10px;")
+                tags$a(href = "workflow_guide.png", target = "_blank",
+                       tags$img(src = "workflow_guide.png", alt = "SCORE workflow",
+                                style = "width: 100%; max-width: 620px; height: auto; border-radius: 10px;")),
+                p("Click on the figure to enlarge it.", style = "font-size: 13px; color: #aaaaaa; margin-top: 6px;")
               )
             )
           )
         ),
         
-        ##User guide by tab ----
+        ### Guide by tab ----
         h2("Guide by tab", tags$span("(click to expand)", style = "font-size: 16px; font-weight: normal;")),
-        ### TAB1 ----
+        #### Tab 1 ----
         tags$details(
           tags$summary("1. Data import"),
           p(class = "guide-subtitle", "Purpose of the tab"),
@@ -761,7 +729,7 @@ ui <- fluidPage(
             )
         ),
         
-        ###TAB2 ----
+        #### Tab 2 ----
         tags$details(
           tags$summary("2. Duty cycle"),
           p(class = "guide-subtitle", "What is a duty cycle?"),
@@ -810,7 +778,7 @@ ui <- fluidPage(
             )
           )
         ),
-        ###TAB3 ----
+        #### Tab 3 ----
         tags$details(
           tags$summary("3. Time window"),
           p(class = "guide-subtitle", "Purpose of the tab"),
@@ -865,7 +833,7 @@ ui <- fluidPage(
             )
           )
         ),
-        ###TAB4 ----
+        #### Tab 4 ----
         tags$details(
           tags$summary("4. Multi optimum"),
           p(class = "guide-subtitle", "Purpose"),
@@ -899,7 +867,7 @@ ui <- fluidPage(
             )
           )
         ),
-        ###TAB5 ----
+        #### Tab 5 ----
         tags$details(
           tags$summary("5. Target species activity"),
           p(class = "guide-subtitle", "Purpose of the tab"),
@@ -911,6 +879,7 @@ ui <- fluidPage(
           tags$ul(
             tags$li("Select one or several target species."),
             tags$li("Choose a range of duty-cycle to test (same parameters as Tab 2)."),
+            tags$li("Several recordings per cycle: use the equivalent cycle (e.g. 2 × 5 min per hour = Duty duration 5 min, Cycle 30 min)."),
             tags$li("Choose the time resolution at which detections are aggregated for display.")
           ),
           p(class = "guide-subtitle", "Main calculations"),
@@ -931,7 +900,47 @@ ui <- fluidPage(
             )
           )
         ),
-        ##User guide warnings----
+        #### Tab 6 ----
+        tags$details(
+          tags$summary("6. Share results"),
+          p(class = "guide-subtitle", "Purpose of the tab"),
+          tags$ul(
+            tags$li("Save your analysis as a SCORE preset: a short summary of the data, settings and recommended schedules, with the figures of Tabs 2-4."),
+            tags$li("Shared presets are added to the open ",
+                    tags$a(href = "https://github.com/Vogelwarte/bioacoustic-tools/tree/main/SCORE/presets_library",
+                           target = "_blank", "preset library"),
+                    ", where others can find schedules for similar habitats and periods.")
+          ),
+          p(class = "guide-subtitle", "How to proceed"),
+          tags$ol(
+            tags$li("Run Tabs 2, 3 and 4. Settings and results are then filled in automatically."),
+            tags$li("Fill in the form: contributor, study, recording and classifier."),
+            tags$li("Optional: in 'Content of the preset', choose the richness targets and what to include."),
+            tags$li("Check the summary and the recommended schedules in the main panel."),
+            tags$li("Click ", strong("Download SCORE preset (.zip)"), "."),
+            tags$li("Submit the .zip on ",
+                    tags$a(href = "https://github.com/Vogelwarte/bioacoustic-tools/issues/new/choose",
+                           target = "_blank", "GitHub"),
+                    " (Issues > 'Submit a SCORE preset') or send it by e-mail to ",
+                    tags$a(href = "mailto:amandine.serrurier@vogelwarte.ch", "amandine.serrurier@vogelwarte.ch"), ".")
+          ),
+          p(class = "guide-subtitle", "Content of the preset"),
+          tags$ul(
+            tags$li("For each richness target (e.g. 90% of the best schedule tested): the schedule with the least effort, its recording hours per day and the species it misses."),
+            tags$li("Optional: the Pareto front and species-level summaries."),
+            tags$li("No detection table and no audio file.")
+          ),
+          div(
+            class = "guide-important",
+            p(strong("Important")),
+            tags$ul(
+              tags$li("Name, affiliation and ORCID are published with the preset. The e-mail address is optional."),
+              tags$li("Coordinates are shared only if you tick the box. Rounding to ~10 km is recommended."),
+              tags$li("A preset reflects one site and one period. Say in the notes whether the detections were checked manually.")
+            )
+          )
+        ),
+        ### Interpretation cautions ----
         h2("Interpretation cautions"),
         div(
           class = "guide-main",
@@ -948,11 +957,13 @@ ui <- fluidPage(
 )
 
 
-# SERVER ----
+# Server ----
 
 server <- function(input, output, session) {
   
   message(Sys.time(), " session launched")
+  ## Shared state ----
+  # Active filters of Tab 1 (applied by recompute_filters())
   rv_filters <- reactiveValues(
     date_active = FALSE,
     date_range  = NULL,
@@ -962,7 +973,7 @@ server <- function(input, output, session) {
     year        = NULL,
     species     = NULL
   )
-  # Store values between tabs----
+  # Results passed to Tab 4 and Tab 6
   values <- reactiveValues(
     summary_richness    = NULL,
     grid_results        = NULL,
@@ -970,8 +981,8 @@ server <- function(input, output, session) {
     missed_summary      = NULL,
     experimental_domain = NULL
   )
-# TAB 1 IMPORT AND METADATA ----
-## Read raw BirdNET files  ----
+  ## Tab 1: Data import ----
+  ### Read BirdNET files ----
   bn_tables <- eventReactive(input$load_data, {
     
     req(input$bn_file)
@@ -979,10 +990,11 @@ server <- function(input, output, session) {
     
     withProgress(message = "Loading and preparing BirdNET data...", value = 0, {
       
+      # Uploaded files (temporary paths) and their original names
       files <- input$bn_file$datapath
       names <- input$bn_file$name
       
-      ### Expand any zip archives ----
+      # Unzip archives and keep the BirdNET selection tables
       expanded_files <- c()
       for (i in seq_along(files)) {
         if (grepl("\\.zip$", names[i], ignore.case = TRUE)) {
@@ -1002,12 +1014,14 @@ server <- function(input, output, session) {
       }
       
       incProgress(0.2, detail = "Reading files...")
+      # Read and stack all tables; names made syntactic (Begin Path -> Begin.Path)
       data_list <- lapply(expanded_files, fread)
       
       incProgress(0.6, detail = "Combining files...")
       result <- rbindlist(data_list, fill = TRUE)
       names(result) <- make.names(names(result))
       
+      # Same path separators on all systems (backslashes -> /)
       if ("Begin.Path" %in% names(result)) {
         result[, Begin.Path := normalize_begin_path(Begin.Path)]
       }
@@ -1017,32 +1031,37 @@ server <- function(input, output, session) {
     })
   })
   
-  ## Reset path-parser selections when new data is loaded ----
+  # Reset the path-parser selections when new data are loaded
   observeEvent(input$load_data, {
     updateSelectInput(session, "site_col", selected = "None")
     updateSelectInput(session, "rec_col",  selected = "None")
   })
   
+  # Date filter: store the selected range (applied by the observer in 'Filters')
   observeEvent(input$apply_date_filter, {
     req(input$date_subset)
     rv_filters$date_active <- TRUE
     rv_filters$date_range  <- input$date_subset
   })
   
+  # No reset button in the UI at the moment
   observeEvent(input$reset_date_filter, {
     rv_filters$date_active <- FALSE
     rv_filters$date_range  <- NULL
   })
-  ## Extract metadata and standardise column names ----
+  ### Timestamps and standard columns ----
+  # Detection time = file start (read from the file name) + Begin.Time
   dt_parsed <- reactive({
     req(bn_tables())
     
     withProgress(message = "Formatting BirdNET data...", value = 0, {
       
       dt <- bn_tables()
+      # Required BirdNET columns
       need_cols(dt, c("Begin.Path", "Common.Name", "Confidence", "Begin.Time..s."),
                 context = "BirdNET selection table")
       
+      # File start time read from the file name (format and time zone set in the sidebar)
       dt[, filename := tools::file_path_sans_ext(basename(Begin.Path))]
       ts <- tryCatch(parse_file_timestamp(dt$filename, fn_format(), input$fn_tz, input$timezone),
                      error = function(e) e)
@@ -1054,6 +1073,7 @@ server <- function(input, output, session) {
       
       incProgress(0.2, detail = "Extracting metadata")
       
+      # Standard columns; site and recorder keep default values until path parsing
       BIRDNET <- dt %>%
         mutate(
           species            = Common.Name,
@@ -1076,49 +1096,22 @@ server <- function(input, output, session) {
         ) %>%
         select(species, site, recorder, filename, start,
                conf, date, year, start_file, timestamp, minute_of_day, Begin.Path)
-      # BIRDNET <- dt %>%
-      #   mutate(
-      #     species            = Common.Name,
-      #     conf               = Confidence,
-      #     start              = as.numeric(Begin.Time..s.),
-      #     timestamp          = str_extract(filename, "\\d{8}_\\d{6}"),
-      #     timestamp          = ts_text,
-      #     timestamp_fm       = ts_start
-      #     # timestamp_fm       = parse_date_time(timestamp, orders = "Ymd_HMS", tz = input$timezone),
-      #     # timestamp_adjusted = timestamp_fm + seconds(start)
-      #   ) %>%
-      #   dplyr::filter(!is.na(timestamp)) %>%
-      #   mutate(
-      #     date           = ts_date,
-      #     # date           = str_replace(timestamp,
-      #     #                              "^(\\d{4})(\\d{2})(\\d{2})_(\\d{2})(\\d{2})(\\d{2})$",
-      #     #                              "\\1-\\2-\\3"),
-      #     year           = year(timestamp_adjusted),
-      #     time           = format(timestamp_adjusted, "%H:%M:%S"),
-      #     start_file     = format(timestamp_fm,       "%H:%M:%S"),
-      #     timestamp      = format(timestamp_adjusted, "%Y-%m-%d %H:%M:%S"),
-      #     minute_of_day  = hour(timestamp_adjusted) * 60 + minute(timestamp_adjusted),
-      #     site           = "all",
-      #     recorder       = "global"
-      #   ) %>%
-      #   select(species, site, recorder, filename, start,
-      #          conf, date, year, start_file, timestamp, minute_of_day, Begin.Path)
       
       incProgress(0.8, detail = "Finalizing")
       as.data.table(BIRDNET)
     })
   })
-  ## File-name timestamp: format used and preview ----
+  ### File-name date/time format ----
   fn_format <- reactive({
     fn <- tryCatch(unique(tools::file_path_sans_ext(basename(bn_tables()$Begin.Path))),
                    error = function(e) NULL)
     resolve_fn_format(input$fn_time_format, input$fn_time_custom, fn)
   })
   
+  # Check shown in the sidebar: files read, detected format, files not read
   output$fn_time_check <- renderUI({
     fn <- tryCatch(unique(tools::file_path_sans_ext(basename(bn_tables()$Begin.Path))),
                    error = function(e) NULL)
-    # if (is.null(fn)) return(helpText("Import data to check how file names are read."))
     fmt <- fn_format()
     ts <- tryCatch(parse_file_timestamp(fn, fmt, input$fn_tz, input$timezone),
                    error = function(e) e)
@@ -1139,7 +1132,8 @@ server <- function(input, output, session) {
         if (sum(!ok) > 5) helpText(sprintf("... and %d more", sum(!ok) - 5)))
     )
   })
-  ## Begin.Path preview ----
+  ### Path parsing ----
+  # Path components (V1, V2, ...) of the first files
   output$beginpath_preview <- renderTable({
     req(bn_tables())
     dt <- bn_tables()
@@ -1150,7 +1144,7 @@ server <- function(input, output, session) {
     head(preview, 6)
   })
   
-  ## path parser selectors ----
+  # Site and recorder selectors
   output$path_parser_ui <- renderUI({
     req(bn_tables())
     dt <- bn_tables()
@@ -1163,7 +1157,7 @@ server <- function(input, output, session) {
     )
   })
   
-  ## Apply path parsing  ----
+  # Site and recorder taken from the selected path components
   dt_parsed_path <- reactiveVal(NULL)
   
   observeEvent(input$apply_parsing, {
@@ -1173,6 +1167,7 @@ server <- function(input, output, session) {
       dt  <- copy(dt_parsed())
       mat <- split_path_matrix(dt$Begin.Path)
       
+      # Index of the selected path components (V1 -> 1)
       site_col <- if (!is.null(input$site_col) && input$site_col != "None")
         as.integer(sub("V", "", input$site_col)) else NULL
       
@@ -1188,10 +1183,10 @@ server <- function(input, output, session) {
     })
   })
   
-  ## Reset parsed path ----
+  # Reset when new data are loaded
   observeEvent(input$load_data, { dt_parsed_path(NULL) })
   
-  ##parsed path version (if available), else raw parsed ----
+  # Data used by the app: parsed version if path parsing was applied
   dt_for_app <- reactive({
     req(dt_parsed())
     parsed <- dt_parsed_path()
@@ -1199,13 +1194,15 @@ server <- function(input, output, session) {
     dt_parsed()
   })
   
+  ### Filters ----
   dt_filtered <- reactiveVal(NULL)
 
-#function to accumulate filters together
+  # Applies all active filters to dt_for_app() and stores the result in dt_filtered()
   recompute_filters <- function() {
     req(dt_for_app())
     dt <- copy(dt_for_app())
     
+    # Date range
     if (isTRUE(rv_filters$date_active) &&
         !is.null(rv_filters$date_range) &&
         length(rv_filters$date_range) == 2) {
@@ -1215,6 +1212,7 @@ server <- function(input, output, session) {
       ]
     }
     
+    # Confidence, site, recorder, year and species
     if (!is.null(rv_filters$min_conf)) dt <- dt[conf >= rv_filters$min_conf]
     if (!is.null(rv_filters$site))     dt <- dt[site %in% rv_filters$site]
     if (!is.null(rv_filters$recorder)) dt <- dt[recorder %in% rv_filters$recorder]
@@ -1224,13 +1222,14 @@ server <- function(input, output, session) {
     dt_filtered(dt)
   }
   
-  ## upload species file  ----
+  # Species list file: its species are selected in the species filter
   observeEvent(input$species_file, {
     
     req(input$species_file)
     
     ext <- tools::file_ext(input$species_file$name)
     
+    # Read the list (Excel or csv)
     species_table <- if (ext %in% c("xlsx", "xls")) {
       readxl::read_excel(input$species_file$datapath)
     } else {
@@ -1242,6 +1241,7 @@ server <- function(input, output, session) {
            "The uploaded file must contain a column named 'species'.")
     )
     
+    # Clean the names: trimmed, unique, no empty values
     species_to_select <- species_table$species
     species_to_select <- trimws(as.character(species_to_select))
     species_to_select <- unique(species_to_select)
@@ -1253,10 +1253,10 @@ server <- function(input, output, session) {
       selected = species_to_select
     )
   })
-# ## Reset filtered dataset when new data is loaded ----
+  # Reset the filtered data when new data are loaded
   observeEvent(input$load_data, { dt_filtered(NULL) })
 
-  ## Current working dataset (filtered if applied) ----
+  # Working dataset of all tabs: filtered data if filters were applied
   dt_raw <- reactive({
     req(dt_for_app())
     filtered <- dt_filtered()
@@ -1265,6 +1265,7 @@ server <- function(input, output, session) {
   })
   
   
+  # Filter buttons: update rv_filters, then recompute the filtered data
   observeEvent(input$apply_date_filter, {
     req(input$date_subset)
     
@@ -1290,60 +1291,34 @@ server <- function(input, output, session) {
       recompute_filters()
     })
   })
-  # observeEvent(input$apply_date_filter, {
-
-  # observeEvent(input$apply_filters, {
-  #   req(dt_for_app())
-  #   withProgress(message = "Filtering data...", value = 0, {
-  #     
-  #     dt <- copy(dt_for_app())
-  #     
-  #     incProgress(0.2, detail = "Filtering by confidence")
-  #     if (!is.null(input$min_conf)) dt <- dt[conf >= input$min_conf]
-  #     
-  #     incProgress(0.2, detail = "Filtering by site / recorder")
-  #     if (!is.null(input$site))     dt <- dt[site     %in% input$site]
-  #     if (!is.null(input$recorder)) dt <- dt[recorder %in% input$recorder]
-  #     
-  #     incProgress(0.2, detail = "Filtering by year")
-  #     if (!is.null(input$year)) dt <- dt[year %in% input$year]
-  #     
-  #     incProgress(0.2, detail = "Filtering by species")
-  #     if (!is.null(input$species)) dt <- dt[species %in% input$species]
-  #     
-  #     incProgress(0.2, detail = "Done")
-  #     dt_filtered(dt)
-  #   })
-  # })
-
- 
-  ### Filter selector UIs ----
+  # Filter selectors, filled from the data
   
   output$site_ui    <- renderUI({ req(dt_for_app()); selectInput("site",     "Site",    unique(dt_for_app()$site),             multiple = TRUE) })
   output$rec_ui     <- renderUI({ req(dt_for_app()); selectInput("recorder", "Recorder",unique(dt_for_app()$recorder),         multiple = TRUE) })
   output$year_ui    <- renderUI({ req(dt_for_app()); selectInput("year",     "Year",    unique(dt_for_app()$year),             multiple = TRUE) })
   output$species_ui <- renderUI({ req(dt_for_app()); selectInput("species",  "Species", sort(unique(dt_for_app()$species)),    multiple = TRUE) })
   
+  # Reset site and recorder selections when new data are loaded
   observeEvent(input$load_data, {
     if (!is.null(input$site))     updateSelectInput(session, "site",     selected = "all")
     if (!is.null(input$recorder)) updateSelectInput(session, "recorder", selected = "global")
   })
   
-  ## Data preview table ----
+  # Preview table (first 20 rows)
   output$table_preview <- renderTable({
     req(dt_raw())
     head(dt_raw(), 20)
   })
   
   
-  ## Coordinates ----
-  ### multiple coordinates ----
+  ### Coordinates and solar events ----
+  # Coordinate file (one row per recorder)
   coord_multiple <- reactive({
     req(input$coord_mode == "multiple", input$coord_file)
     read_coord_file(input$coord_file$datapath, input$coord_file$name)
   })
   
-  ### Single coordinates ----
+  # Coordinates used for the schedule preview and the preset (first row of the file in multiple mode)
   active_lat <- reactive({
     if (input$coord_mode == "single") input$single_lat
     else { req(coord_multiple()); coord_multiple()$latitude[1] }
@@ -1354,15 +1329,14 @@ server <- function(input, output, session) {
     else { req(coord_multiple()); coord_multiple()$longitude[1] }
   })
   
-  ##Solar event ----
-  ### Solar for single pair coord ----
+  # Dawn, sunrise, sunset and dusk for each date (and each recorder in multiple mode)
   solar_table <- reactive({
     req(dt_for_app(), input$timezone)
     dt          <- dt_for_app()
     dates_unique <- unique(dt$date)
     
     if (input$coord_mode == "single") {
-      # One coordinate pair for all dates ----
+      # One coordinate pair for all dates
       lat <- input$single_lat
       lon <- input$single_lon
       solar_list <- lapply(dates_unique, function(d) {
@@ -1374,7 +1348,7 @@ server <- function(input, output, session) {
       return(rbindlist(solar_list))
     }
     
-    ### Solar for multiple coord ----
+    # One coordinate pair per recorder
     req(coord_multiple())
     coords <- coord_multiple()
     req("recorder" %in% names(coords), "latitude" %in% names(coords), "longitude" %in% names(coords))
@@ -1393,14 +1367,15 @@ server <- function(input, output, session) {
     rbindlist(solar_list)
   })
   
-  # TAB 2 DUTY CYCLE ----
-  ## Schedule preview plots ----
+  ## Tab 2: Duty cycle ----
+  ### Schedule preview ----
   
-  ### Left panel: daily recording window ----
+  # Left: daily recording window(s) and solar events of today
   output$sun_plot <- renderPlot({
     req(input$start_event, input$end_event, input$extend_before, input$extend_after)
     showNotification("Schedule preview updated", type = "message", duration = 1)
     
+    # Solar events of today at the study coordinates, in minutes after midnight
     sun_events <- getSunlightTimes(
       date = Sys.Date(), lat = active_lat(), lon = active_lon(),
       keep = c("dawn","sunrise","sunset","dusk"), tz = input$timezone
@@ -1411,7 +1386,7 @@ server <- function(input, output, session) {
     setDT(sun_events)
     sun_events[, minute_of_day := hour(datetime) * 60 + minute(datetime)]
     
-    #### Window 1 boundaries ----
+    # Window 1 bounds (minutes after midnight)
     start_min1 <- sun_events[event == input$start_event, minute_of_day]
     if (input$length_morning > 0) {
       end_min1 <- start_min1 + input$length_morning * 60
@@ -1421,9 +1396,10 @@ server <- function(input, output, session) {
     start_min1 <- (start_min1 - input$extend_before * 60) %% (24 * 60)
     end_min1   <- (end_min1   + input$extend_after  * 60) %% (24 * 60)
     
+    # 24 h recording: one window over the whole day
     if (isTRUE(input$record_24h)) { start_min1 <- 0; end_min1 <- 1440 }
     
-    #### Window 2 boundaries ----
+    # Window 2 bounds
 
     if (isTRUE(input$use_window2)) {
       start_min2 <- sun_events[event == input$start_event2, minute_of_day]
@@ -1436,7 +1412,7 @@ server <- function(input, output, session) {
       end_min2   <- (end_min2   + input$extend_after2  * 60) %% (24 * 60)
     }
     
-    #### Helper to add a window rectangle----
+    # Draws a window, in two parts if it crosses midnight
     add_window_rect <- function(p, s, e, fill_col) {
       if (s <= e) {
         p + geom_rect(aes(xmin = s, xmax = e), ymin = 0.9, ymax = 1.1, fill = fill_col, alpha = 0.5)
@@ -1447,7 +1423,6 @@ server <- function(input, output, session) {
       }
     }
     
-    ###Left panel plot----
     p <- ggplot()
     p <- add_window_rect(p, start_min1, end_min1, "skyblue")
     if (isTRUE(input$use_window2)) p <- add_window_rect(p, start_min2, end_min2, "orange")
@@ -1463,13 +1438,14 @@ server <- function(input, output, session) {
             axis.ticks.y = element_blank(), legend.position = "bottom", legend.title = element_blank())
   })
   
-  ### Right panel: duty-cycle blocks----
+  # Right: recording blocks of each duty cycle
   output$duty_plot <- renderPlot({
     req(input$period_min, input$period_max, input$period_step, input$duty_duration)
     
     periods       <- seq(input$period_min, input$period_max, by = input$period_step)
     duty_duration <- input$duty_duration
     
+    # Blocks of each tested cycle over one day
     all_duty_cycles <- rbindlist(
       lapply(periods, function(p) {
         start_times <- seq(0, 1440 - duty_duration, by = p)
@@ -1483,7 +1459,6 @@ server <- function(input, output, session) {
     dt_am[, end_plot   := pmin(end,   720)]
     dt_am <- dt_am[start_plot < end_plot]
     
-    #### Right panel plot----
     base_theme <- theme_minimal(base_size = 11) +
       theme(axis.text.y = element_text(size = 9, face = "bold"),
             axis.text.x = element_text(size = 10, angle = 45, hjust = 1),
@@ -1506,13 +1481,17 @@ server <- function(input, output, session) {
   })
   
   
-  # TAB2: computation  ----
+  ### Bootstrap analysis ----
+  # 1. One schedule per duty cycle (all recorders and dates)
+  # 2. Bootstrap over days: mean daily richness of each schedule
+  # 3. Species missed compared with the shortest cycle
   
   temporal_results <- eventReactive(input$run_temporal, {
     
     req(input$period_step > 0)
     message(Sys.time(), " temporal rarefaction: start")
     
+    # Cycle lengths to test (same duty duration for all)
     periods    <- seq(as.numeric(input$period_min), as.numeric(input$period_max),
                       by = as.numeric(input$period_step))
     param_grid <- CJ(period = periods, duty_duration = input$duty_duration)
@@ -1520,7 +1499,7 @@ server <- function(input, output, session) {
     local_dt <- dt_raw()
     req(local_dt)
     
-    ## Build schedules ----
+    # 1. Schedules: window 1 (+ window 2) cut into duty-cycle blocks, per recorder
     withProgress(message = "Creating schedules...", value = 0, {
       message(Sys.time(), " temporal rarefaction: start-enter")
       
@@ -1534,6 +1513,7 @@ server <- function(input, output, session) {
         sched_rec_list <- lapply(recs, function(r) {
           sun_r <- solar_dt[recorder == r]
           
+          # Window 1 blocks for recorder r
           sched_r1 <- create_sun_duty_schedule(
             sun_table           = sun_r,
             start_event         = input$start_event,
@@ -1549,6 +1529,7 @@ server <- function(input, output, session) {
           )
           
           if (isTRUE(input$use_window2)) {
+            # Window 2 blocks, added to window 1
             sched_r2 <- create_sun_duty_schedule(
               sun_table           = sun_r,
               start_event         = input$start_event2,
@@ -1571,6 +1552,7 @@ server <- function(input, output, session) {
         })
         message(Sys.time(), " temporal rarefaction: finish")
         sched <- rbindlist(sched_rec_list)
+        # Cycle length and duty duration kept as attributes (used in Tabs 4 and 6)
         setattr(sched, "period",        p$period)
         setattr(sched, "duty_duration", p$duty_duration)
         sched
@@ -1579,7 +1561,7 @@ server <- function(input, output, session) {
       values$schedules <- schedules
     })
     
-    ## Store experimental design metadata for Tab 4 ----
+    # Window settings of this run
     values$experimental_domain <- list(
      
       timezone = input$timezone,
@@ -1592,7 +1574,7 @@ server <- function(input, output, session) {
         extend_after = input$extend_after2) else NULL
     )
     
-    ## Bootstrap loop ----
+    # 2. Bootstrap over days
     withProgress(message = "Running bootstrap iterations...", value = 0, {
       message(Sys.time(), " temporal rarefaction: re-renter")
       all_results <- vector("list", input$B_temporal)
@@ -1607,7 +1589,7 @@ server <- function(input, output, session) {
       schedule_periods <- sapply(values$schedules, function(s) attr(s, "period"))
       n_schedules      <- length(values$schedules)
       message(Sys.time(), " temporal rarefaction: bootstrap")
-      ## sum total effort ----
+      # Total effort of each schedule (minutes, all recorders and dates)
       filtered_dates_dt <- data.table(date = unique(as.Date(local_dt$date)))
       schedule_efforts  <- sapply(values$schedules, function(s) {
         s_sub <- merge(as.data.table(s), filtered_dates_dt, by = "date", all = FALSE)
@@ -1618,10 +1600,12 @@ server <- function(input, output, session) {
         
         incProgress(1 / input$B_temporal, detail = paste(b, "/", input$B_temporal))
         
+        # Days resampled with replacement
         sampled_days   <- sample(all_dates, n_days, replace = TRUE)
         sampled_days_dt <- data.table(date = as.Date(sampled_days))
         dt_boot <- local_dt[sampled_days_dt, on = "date", allow.cartesian = TRUE, nomatch = 0L]
         
+        # No detection on the resampled days: richness 0 for all schedules
         if (nrow(dt_boot) == 0) {
           all_results[[b]] <- data.table(
             period           = schedule_periods,
@@ -1633,6 +1617,7 @@ server <- function(input, output, session) {
           next
         }
         
+        # Mean daily richness and species detected by each schedule (days without detection = 0)
         one_bootstrap <- vector("list", n_schedules)
         
         for (i in seq_len(n_schedules)) {
@@ -1650,6 +1635,7 @@ server <- function(input, output, session) {
           
           if (!is.null(res) && !is.null(res$richness) && nrow(res$richness) > 0) {
             
+            # Date and richness columns of the result
             res_dt   <- as.data.table(res$richness)
             date_col <- if ("date" %in% names(res_dt)) "date" else
               names(res_dt)[which(sapply(res_dt, inherits, "Date"))[1]]
@@ -1662,6 +1648,7 @@ server <- function(input, output, session) {
               r_merged[is.na(richness), richness := 0]
               r_mean   <- mean(r_merged$richness)
               
+              # Species detected on the resampled days
               if (!is.null(res$species) && nrow(res$species) > 0) {
                 sp_dt   <- as.data.table(res$species)
                 sp_col  <- if ("species" %in% names(sp_dt)) "species" else
@@ -1676,6 +1663,7 @@ server <- function(input, output, session) {
             }
           }
           
+          # One row per schedule and replicate
           one_bootstrap[[i]] <- data.table(
             period           = schedule_periods[i],
             duty_duration    = attr(values$schedules[[i]], "duty_duration"),
@@ -1690,11 +1678,13 @@ server <- function(input, output, session) {
       }
       
       summary_richness <- rbindlist(all_results)
+      # Relative richness: % of the best schedule of the same replicate
       summary_richness[, duty_cycle_label := paste0(duty_duration, "/", period)] 
       summary_richness[, richness_pct        := 100 * richness / max(richness), by = bootstrap]
       summary_richness[, n_species_detected  := lengths(species_detected)]
       
-    ## Missed-species analysis ----
+    # 3. Missed species: detected with the shortest cycle (reference) but not with
+    #    the tested cycle, in the same replicate
       min_period_val  <- min(summary_richness$period)
       reference_table <- summary_richness[
         period == min_period_val,
@@ -1704,6 +1694,7 @@ server <- function(input, output, session) {
       
       summary_richness <- merge(summary_richness, reference_table, by = "bootstrap", all.x = TRUE)
       
+      # Species missed by each cycle in each replicate
       missed_species_list <- summary_richness[, list(
         species_missed = mapply(
           function(ref, detected) setdiff(ref, unlist(detected)),
@@ -1714,8 +1705,10 @@ server <- function(input, output, session) {
       missed_species_long <- missed_species_list[,
                                                  list(species_missed = unlist(species_missed)),
                                                  by = list(bootstrap, period)]
+      # Number of replicates in which each species is missed, per cycle
       missed_summary <- missed_species_long[, .N, by = list(species_missed, period)]
       
+      # Species sorted by total number of misses (heatmap rows)
       species_order <- missed_summary[
         , list(total_missed = sum(N)), by = "species_missed"
       ][order(total_missed), species_missed]
@@ -1730,6 +1723,7 @@ server <- function(input, output, session) {
       missed_summary_full[is.na(N), N := 0]
       missed_summary_full[, species_missed := factor(species_missed, levels = species_order)]
       
+      # Stored for the heatmap and for Tab 4
       values$missed_summary    <- missed_summary_full
       values$summary_richness  <- summary_richness
       
@@ -1738,13 +1732,14 @@ server <- function(input, output, session) {
     })
   })
   
+  # 'Return' buttons copy results to the global environment (available after closing the app)
   observeEvent(input$return_duty_data, {
     assign("duty_cycle_data", temporal_results(), envir = .GlobalEnv)
   })
   
   
-  # TAB 2 plots ----
-  ##bootstrap plot ----
+  ### Plots ----
+  # Richness-effort curves (one line per replicate), mean and 95% interval
   gg_raref <- reactive({
     req(temporal_results())
     validate(
@@ -1752,6 +1747,7 @@ server <- function(input, output, session) {
            "Invalid temporal window.\nEnd time occurs before start time.\nCheck start/end events or extensions.")
     )
     
+    # Mean and 95% interval over replicates, for each effort
     ci_summary <- temporal_results()[, .(
       mean_richness = mean(richness_pct, na.rm = TRUE),
       lower         = quantile(richness_pct, 0.025, na.rm = TRUE),
@@ -1778,6 +1774,7 @@ server <- function(input, output, session) {
       theme_minimal() +
       guides(color = "none")
     
+    # Mean curve (red) and interval band (optional)
     if (input$show_summary) {
       gg <- gg +
         geom_ribbon(data = ci_summary,
@@ -1790,6 +1787,7 @@ server <- function(input, output, session) {
     gg
   })
   
+  # Interactive version shown in the app; the ggplot version is used for the preset figures
   plotly_raref <- reactive({ ggplotly(gg_raref(), tooltip = "text") })
   output$plot_temporal <- renderPlotly({ plotly_raref() })
   
@@ -1799,7 +1797,7 @@ server <- function(input, output, session) {
   })
   
   
-  ##Missed-species heatmap ----
+  # Missed-species heatmap
   
   gg_missed <- reactive({
     req(values$missed_summary)
@@ -1808,6 +1806,7 @@ server <- function(input, output, session) {
     period_max  <- max(missed_summary$period)
     period_step <- unique(diff(sort(unique(missed_summary$period))))[1]
     
+    # Tiles one cycle step wide, light grid between tiles
     ggplot(missed_summary, aes(x = period, y = species_missed, fill = N)) +
       geom_tile(aes(text = paste0(
         "Species: ", species_missed, "\nCycle: ", period, " min\nTimes missed: ", N
@@ -1843,14 +1842,15 @@ server <- function(input, output, session) {
     assign("plotly_heatmap_missed", plotly_missed(), envir = .GlobalEnv)
   })
   
-  # TAB 3 TIME WINDOW ----
- ## Design preview table ----
+  ## Tab 3: Time window ----
+  ### Design preview ----
   
   output$grid_preview <- DT::renderDataTable({
     
     req(input$grid_start_min, input$grid_start_max, input$grid_start_step,
         input$grid_dur_min,   input$grid_dur_max,   input$grid_dur_step)
     
+    # All windows tested (start offset x duration), in hours
     starts <- seq(input$grid_start_min, input$grid_start_max, by = input$grid_start_step)
     durs   <- seq(input$grid_dur_min,   input$grid_dur_max,   by = input$grid_dur_step)
     
@@ -1863,6 +1863,7 @@ server <- function(input, output, session) {
     if (isTRUE(input$use_window2_grid)) {
       req(input$grid_start_min2, input$grid_start_max2, input$grid_start_step2,
           input$grid_dur_min2,   input$grid_dur_max2,   input$grid_dur_step2)
+      # W2 windows shown next to the W1 windows (preview only)
       starts2 <- seq(input$grid_start_min2, input$grid_start_max2, by = input$grid_start_step2)
       durs2   <- seq(input$grid_dur_min2,   input$grid_dur_max2,   by = input$grid_dur_step2)
       design2 <- as.data.table(expand.grid(start_offset_h2 = starts2, duration_h2 = durs2))
@@ -1884,6 +1885,7 @@ server <- function(input, output, session) {
       options = list(
         paging = FALSE, scrollY = "150px", scrollCollapse = TRUE,
         info = FALSE, searching = FALSE, ordering = FALSE, dom = "t",
+        # Rows grouped by start offset
         rowGroup = list(dataSrc = 0),
         columnDefs = list(list(visible = FALSE, targets = 0),
                           list(className = "dt-center", targets = "_all")),
@@ -1892,6 +1894,7 @@ server <- function(input, output, session) {
     ) %>% formatStyle(names(out), color = "white")
   })
   
+  # Number of designs
   output$grid_summary <- renderUI({
     req(input$grid_start_min, input$grid_start_max, input$grid_start_step,
         input$grid_dur_min,   input$grid_dur_max,   input$grid_dur_step)
@@ -1913,7 +1916,9 @@ server <- function(input, output, session) {
   })
   
   
-  ## TAB 3 computation ----
+  ### Grid analysis ----
+  # Species detected in every window (start offset x duration) for each recorder and date,
+  # mean daily richness per window, then pairs of the best W1 and W2 windows
   
   grid_results <- eventReactive(input$run_grid, {
     
@@ -1922,10 +1927,12 @@ server <- function(input, output, session) {
     
     withProgress(message = "Building grid...", value = 0, {
       
+      # Clock minute of each detection; table keyed by recorder and date for fast look-ups
       dt[, minute := hour(timestamp) * 60 + minute(timestamp)]
       dt[, date   := as.Date(date)]
       setkey(dt, recorder, date)
       
+      # Solar events of each recorder and date
       comb      <- unique(dt[, .(recorder, date)])
       solar_dt  <- setDT(solar_table())
       solar_sub <- solar_dt[, .(recorder, date, dawn, sunrise, sunset, dusk)]
@@ -1939,7 +1946,7 @@ server <- function(input, output, session) {
                                input$grid_dur_max   * 60,
                                by = input$grid_dur_step * 60)
       
-      ### Reference minute (W1) ----
+      # Reference minute of each date (solar event or fixed hour), W1
       if (input$grid_event %in% c("dawn","sunrise","sunset","dusk")) {
         comb_solar[, ref_min := as.integer(hour(get(input$grid_event)) * 60 +
                                              minute(get(input$grid_event)))]
@@ -1949,7 +1956,7 @@ server <- function(input, output, session) {
         comb_solar[, ref_min := h_part * 60L + m_part]
       }
       
-      ## Reference minute (W2) ----
+      # Same for W2
       if (isTRUE(input$use_window2_grid)) {
         if (input$grid_event2 %in% c("dawn","sunrise","sunset","dusk")) {
           comb_solar[, ref_min2 := as.integer(hour(get(input$grid_event2)) * 60 +
@@ -1961,15 +1968,16 @@ server <- function(input, output, session) {
         }
       }
       
-      ### W1: build grid  ----
+      # W1: all windows for each recorder and date
       grid_all <- comb_solar[, {
         as.data.table(expand.grid(start_offset_min = start_offsets_min,
                                   duration         = durations_min))
       }, by = .(recorder, date, ref_min)]
       
+      # Absolute start in minutes after midnight (< 0 or > 1440 = previous or next day)
       grid_all[, `:=`(start_abs_min = ref_min + start_offset_min, effort = duration)]
       
-      # Helper: extract detected species for one window 
+      # Species detected in one window; windows crossing midnight use the previous or next day
       species_in_window <- function(rec_i, d_i, s0_i, s1_i) {
         if (s0_i >= 0 && s1_i <= 1440) {
           unique(dt[.(rec_i, d_i)][minute >= s0_i & minute <= s1_i, species])
@@ -1984,6 +1992,7 @@ server <- function(input, output, session) {
         } else character(0)
       }
       
+      # Species detected in each window (list column)
       grid_all[, species_w1 := mapply(
         species_in_window,
         recorder, date, start_abs_min, start_abs_min + duration,
@@ -1998,13 +2007,14 @@ server <- function(input, output, session) {
       grid_all[, duration_h   := duration / 60]
       
     
+      # Richness per date (recorders pooled), then mean over dates;
+      # n_species_detected = all species detected over the period
       grid_daily <- grid_all[, .(
         richness = length(unique(unlist(species_w1))),
         effort   = mean(effort, na.rm = TRUE),
-        species_union = list(unique(unlist(species_w1)))   # on garde la liste pour l'étape 2
+        species_union = list(unique(unlist(species_w1)))   # kept for the species count below
       ), by = .(date, start_off_h, duration_h)]
       
-      # Étape 2 : moyenne sur les jours + union globale des espèces détectées
       grid_w1 <- grid_daily[, .(
         richness           = mean(richness, na.rm = TRUE),
         effort             = mean(effort,   na.rm = TRUE),
@@ -2014,7 +2024,7 @@ server <- function(input, output, session) {
       grid_w2       <- NULL
       grid_combined <- NULL
       
-      ### W2 build grid----
+      # W2: same steps
       if (isTRUE(input$use_window2_grid)) {
         
         start_offsets_min2 <- seq(input$grid_start_min2 * 60,
@@ -2051,18 +2061,13 @@ server <- function(input, output, session) {
           effort             = mean(effort,   na.rm = TRUE),
           n_species_detected = length(unique(unlist(species_union)))
         ), by = .(start_off_h, duration_h)]
-        # grid_w2 <- grid_all2[, .(
-        #   richness           = mean(richness, na.rm = TRUE),
-        #   effort             = mean(effort,   na.rm = TRUE),
-        #   n_species_detected = length(unique(unlist(species_w2)))
-        # ), by = .(start_off_h, duration_h)]
         
         incProgress(0.7, detail = "Summarising W2...")
         
-        ### Combined W1 × W2 ----
-        # TOP N windows combined to keep! can me m0dified!
+        # Combined W1 x W2: top N windows of each per duration, all pairs, species pooled
         top_n <- as.integer(input$top_n_combined)
         
+        # Best W1 windows per duration (species pooled over the period), same for W2
         best_w1_keys <- grid_all[, .(
           richness = length(unique(unlist(species_w1)))
         ), by = .(start_off_h, duration_h)][
@@ -2081,6 +2086,7 @@ server <- function(input, output, session) {
         grid_all2_sp <- grid_all2[best_w2_keys, on = c("start_off_h","duration_h"), nomatch = 0][
           , .(recorder, date, start_off_h2 = start_off_h, duration_h2 = duration_h, dur_w2 = duration, species_w2)]
         
+        # All W1 x W2 pairs for each recorder and date
         grid_all_comb <- merge(grid_all_sp, grid_all2_sp, by = c("recorder","date"), allow.cartesian = TRUE)
       
         grid_all_comb[, `:=`(
@@ -2090,6 +2096,7 @@ server <- function(input, output, session) {
                                species_w1, species_w2, SIMPLIFY = TRUE),
           effort      = dur_w1 + dur_w2
         )]
+        # Richness per date of each pair (species of both windows pooled), then mean over dates
         grid_comb_daily <- grid_all_comb[, .(
           richness = length(unique(c(unlist(species_w1), unlist(species_w2)))),
           richness_w1 = length(unique(unlist(species_w1))),
@@ -2105,18 +2112,11 @@ server <- function(input, output, session) {
           effort             = mean(effort,      na.rm = TRUE),
           n_species_detected = length(unique(unlist(species_union)))
         ), by = .(start_off_h, duration_h, start_off_h2, duration_h2)]
-        # grid_combined <- grid_all_comb[, .(
-        #   richness            = mean(richness,    na.rm = TRUE),
-        #   richness_w1         = mean(richness_w1, na.rm = TRUE),
-        #   richness_w2         = mean(richness_w2, na.rm = TRUE),
-        #   effort              = mean(effort,       na.rm = TRUE),
-        #   n_species_detected  = length(unique(c(unlist(species_w1), unlist(species_w2))))
-        # ), by = .(start_off_h, duration_h, start_off_h2, duration_h2)]
         
-        # Clean up large list columns ----
+        # Drop the species lists (memory)
         grid_all_comb[, c("species_w1","species_w2") := NULL]
         
-        ### Common normalisation W1, W2, Combined ----
+        # Relative richness: % of the best design among W1, W2 and combined
         max_global <- max(
           c(grid_w1$richness, grid_w2$richness, grid_combined$richness),
           na.rm = TRUE
@@ -2128,48 +2128,32 @@ server <- function(input, output, session) {
         grid_combined[, richness_pct    := 100 * richness    / max_global]
         grid_combined[, richness_w1_pct := 100 * richness_w1 / max_global]
         grid_combined[, richness_w2_pct := 100 * richness_w2 / max_global]
-        # Normalisation W1 et W2 : relative au meilleur des deux
-        # max_w1_w2 <- max(c(grid_w1$richness, grid_w2$richness), na.rm = TRUE)
-        # 
-        # grid_w1[, richness_pct := 100 * richness / max_w1_w2]
-        # grid_w2[, richness_pct := 100 * richness / max_w1_w2]
-        # 
-        # # Normalisation combined : relative au meilleur combined
-        # max_comb <- max(grid_combined$richness, na.rm = TRUE)
-        # 
-        # grid_combined[, richness_pct    := 100 * richness    / max_comb]
-        # grid_combined[, richness_w1_pct := 100 * richness_w1 / max_comb]
-        # grid_combined[, richness_w2_pct := 100 * richness_w2 / max_comb]
-        # max_global <- max(c(grid_w1$richness, grid_w2$richness, grid_combined$richness), na.rm = TRUE)
-        # grid_w1[,       richness_pct    := 100 * richness    / max_global]
-        # grid_w2[,       richness_pct    := 100 * richness    / max_global]
-        # grid_combined[, richness_pct    := 100 * richness    / max_global]
-        # grid_combined[, richness_w1_pct := 100 * richness_w1 / max_global]
-        # grid_combined[, richness_w2_pct := 100 * richness_w2 / max_global]
-        # 
       } else {
-        #### W1 only ----
+        # W1 only: % of the best W1 window
         grid_w1[, richness_pct := 100 * richness / max(grid_w1$richness, na.rm = TRUE)]
       }
       
       incProgress(1, detail = "Done")
       message(Sys.time(), " window tab: results finalised")
       
+      # Stored for Tab 4
       values$grid_results <- list(w1 = grid_w1, w2 = grid_w2, comb = grid_combined)
       values$grid_results
     })
   })
   
   
-  # TAB 3 plots ----
-  ## heatmap W1 ----
+  ### Plots ----
+  # Heatmap W1: relative richness by start offset and duration, isolines every 5%
   gg_plot_w1 <- reactive({
     res <- grid_results()
     req(res$w1)
     df <- copy(res$w1)
     
+    # Best start offset for each duration (optimal frontier)
     frontier <- df[, .SD[which.max(richness_pct)], by = duration_h]
     
+    # Tile size and grid lines
     dx_vals <- diff(sort(unique(df$start_off_h)))
     dy_vals <- diff(sort(unique(df$duration_h)))
     dx <- if (length(dx_vals) > 0) min(dx_vals) else 0.5
@@ -2180,6 +2164,7 @@ server <- function(input, output, session) {
     grid_v <- data.frame(x = unique(df$start_off_h) - dx/2)
     grid_h <- data.frame(y = unique(df$duration_h)  - dy/2)
     
+    # Hover text
     df[, tooltip := paste0(
       "<b>Window 1</b>",
       "<br>Start offset: ", round(start_off_h, 2), " h",
@@ -2189,6 +2174,7 @@ server <- function(input, output, session) {
       "<br>Species: ",      n_species_detected)]
   
    
+    # Isolines every 5%, tiles, axis breaks every 0.5 h and grid lines between tiles
     p <- ggplot(df, aes(x = start_off_h, y = duration_h)) +
       geom_contour(aes(z = richness_pct), binwidth = 5, color = "grey89", linewidth = 0.2, show.legend= TRUE) +
 
@@ -2206,6 +2192,7 @@ server <- function(input, output, session) {
       geom_segment(data = grid_h, aes(x = xmin, xend = xmax, y = y, yend = y),
                    inherit.aes = FALSE, color = "grey89", linewidth = 0.1)
 
+    # Optimal frontier (optional)
     if (isTRUE(input$show_frontier)) {
       p <- p + geom_point(data = frontier,
                           aes(start_off_h, duration_h,
@@ -2222,7 +2209,7 @@ server <- function(input, output, session) {
   output$grid_plot_w1 <- renderPlotly({ plotly_w1() })
   
   
-  ## heatmap W2 ----
+  # Heatmap W2 (same layout)
   
   gg_plot_w2 <- reactive({
     req(input$use_window2_grid)
@@ -2282,12 +2269,13 @@ server <- function(input, output, session) {
   output$grid_plot_w2 <- renderPlotly({ plotly_w2() })
   
   
-  ## Scatter plot w1 x w2----
+  # Richness vs total effort of the W1, W2 and combined designs
   
   gg_plot_comb <- reactive({
     res <- grid_results()
     req(res$w1, res$w2, res$comb)
     
+    # Total effort = effort per day x number of recorder-days
     dt_raw_local <- copy(dt_raw())
     dt_raw_local[, date := as.Date(date)]
     n_recorder_days <- uniqueN(dt_raw_local[, .(recorder, date)])
@@ -2326,7 +2314,7 @@ server <- function(input, output, session) {
   plotly_comb <- reactive({ ggplotly(gg_plot_comb(), tooltip = "text") })
   output$grid_plot_combined <- renderPlotly({ plotly_comb() })
   
-  ## plots organisation UI ----
+  # Layout: one heatmap, or three plots when W2 is used
   output$grid_plots_ui <- renderUI({
     if (isTRUE(input$use_window2_grid)) {
       div(style = "display: grid; grid-template-columns: 1fr; gap: 12px; width: 100%;",
@@ -2351,7 +2339,10 @@ server <- function(input, output, session) {
   })
   
   
-  # TAB 4 MULTIOPTIMUM----
+  ## Tab 4: Multi optimum ----
+  ### Candidate schedules ----
+  # Every duty cycle (Tab 2) x every window design (Tab 3): blocks of the duty-cycle
+  # schedule kept inside the window(s), then mean daily richness and effort
   
   multi_combo <- eventReactive(input$run_multi, {
 
@@ -2363,6 +2354,7 @@ server <- function(input, output, session) {
     grid_results_raw <- values$grid_results
     two_windows      <- is.list(grid_results_raw) && !is.null(grid_results_raw$w2)
     
+    # Window designs from Tab 3: W1 only, or W1, W2 and combined
     window_sets <- if (two_windows) {
       list(W1 = grid_results_raw$w1, W2 = grid_results_raw$w2, Combined = grid_results_raw$comb)
     } else {
@@ -2372,11 +2364,12 @@ server <- function(input, output, session) {
     dt      <- copy(dt_raw())
     req(dt)
     dt[, date := as.Date(date)]
-    assign("multi_params", reactiveValuesToList(input), envir = .GlobalEnv)   # tous les réglages
-    assign("multi_dates",  range(dt$date),               envir = .GlobalEnv)  # dates analysées
+    # Settings and dates of the run copied to the global environment
+    assign("multi_params", reactiveValuesToList(input), envir = .GlobalEnv)   # all settings, used by dev/SAVE_SCORE_RUNS.R
+    assign("multi_dates",  range(dt$date),               envir = .GlobalEnv)  # dates analysed
     solar_dt <- setDT(solar_table())
     
-    ## Pre-compute reference minute for W1 and W2 (done once, not per iteration) ----
+    # Reference minutes of W1 and W2 for each recorder and date (computed once)
     compute_ref_min <- function(event_input, solar) {
       if (event_input %in% c("dawn","sunrise","sunset","dusk")) {
         solar[, ref_min := as.integer(hour(get(event_input)) * 60 + minute(get(event_input)))]
@@ -2395,24 +2388,27 @@ server <- function(input, output, session) {
       ref_w2 <- compute_ref_min(input$grid_event2, copy(solar_dt))
       setnames(ref_w2, "ref_min", "ref_min_w2")
     } else {
+      # One window only: W2 reference = W1 reference
       ref_w2 <- copy(ref_w1)
       setnames(ref_w2, "ref_min_w1", "ref_min_w2")
     }
     
     refs <- merge(ref_w1, ref_w2, by = c("recorder","date"), all = TRUE)
     
-    ## Attach ref_min columns to each schedule (once per schedule) ----
+    # Attached to each duty-cycle schedule
     schedules_with_ref <- lapply(schedules, function(s) {
       merge(s, refs, by = c("recorder","date"), all.x = TRUE)
     })
     
     withProgress(message = "Running multi-optimum analysis...", value = 0, {
       
+      # One row per window design x duty cycle; progress updated every 10 designs
       combo_results <- list()
       k             <- 1L
       total_iter    <- sum(sapply(window_sets, function(gr) if (!is.null(gr)) nrow(gr) else 0L))
       done_iter     <- 0L
       
+      # Loop: window sets (W1, W2, Combined) > window designs > duty cycles
       for (set_name in names(window_sets)) {
         
         grid_r <- window_sets[[set_name]]
@@ -2420,6 +2416,7 @@ server <- function(input, output, session) {
         if (!is.data.table(grid_r)) setDT(grid_r)
         nW <- nrow(grid_r)
         if (nW == 0L) next
+        # Combined: top N designs per pair of durations
         if (set_name == "Combined") {
           top_n <- as.integer(input$top_n_combined)
           grid_r <- grid_r[order(duration_h, -richness_pct)][
@@ -2436,7 +2433,7 @@ server <- function(input, output, session) {
           
           win_row <- grid_r[w]
           
-          ## Extract window offsets / durations by set type ----
+          # Offsets and durations of this design
           if (set_name == "W1") {
             w1_off_h <- win_row$start_off_h; w1_dur_h <- win_row$duration_h
             w2_off_h <- NA_real_;            w2_dur_h <- NA_real_
@@ -2452,7 +2449,7 @@ server <- function(input, output, session) {
             
             sched <- copy(schedules_with_ref[[p]])
             
-            ## Compute absolute window boundaries and filter blocks ----
+            # Absolute window bounds, then blocks inside the window(s)
             if (!is.na(w1_off_h)) sched[, `:=`(w1_start = ref_min_w1 + w1_off_h * 60,
                                                w1_end   = ref_min_w1 + (w1_off_h + w1_dur_h) * 60)]
             if (!is.na(w2_off_h)) sched[, `:=`(w2_start = ref_min_w2 + w2_off_h * 60,
@@ -2468,16 +2465,17 @@ server <- function(input, output, session) {
             }
             
             sched_filt <- sched[keep]
-            ## Keep only dates that are present in the detection data ----
+            # Dates present in the detection data only
             sched_filt <- sched_filt[as.Date(date) %in% unique(as.Date(dt$date))]
             
-            ## Remove temporary boundary columns ----
+            # Remove the temporary columns
             tmp_cols <- intersect(c("w1_start","w1_end","w2_start","w2_end","ref_min_w1","ref_min_w2"),
                                   names(sched_filt))
             if (length(tmp_cols)) sched_filt[, (tmp_cols) := NULL]
             
             if (nrow(sched_filt) == 0L) next
             
+            # Mean daily richness (days without detection = 0) and number of species
             res <- tryCatch(
               compute_richness(dt = dt, schedule = sched_filt,
                                per_spatial = "all", per_temporal = "day",
@@ -2502,19 +2500,10 @@ server <- function(input, output, session) {
               sp_dt  <- as.data.table(res$species)
               sp_col <- if ("species" %in% names(sp_dt)) "species" else
                 names(sp_dt)[which(sapply(sp_dt, function(x) is.character(x) || is.factor(x)))[1]]
-             
-            #   if (!is.null(sp_col) && "date" %in% names(sp_dt)) {
-            #     n_species_detected <- round(
-            #       mean(
-            #         sp_dt[, .(n = uniqueN(get(sp_col))), by = date]$n
-            #       ), 1)
-            #   } else if (!is.null(sp_col)) {
-            #     n_species_detected <- length(unique(sp_dt[[sp_col]]))
-            #   }
-            # }
               if (!is.null(sp_col)) n_species_detected <- length(unique(sp_dt[[sp_col]]))
             }
             
+            # effort: minutes over all recorders and dates; effort_day_min: per recorder and day
             combo_results[[k]] <- data.table(
               window_type        = set_name,
               start1_hour        = w1_off_h,
@@ -2540,9 +2529,10 @@ server <- function(input, output, session) {
       }
       
       combo <- rbindlist(combo_results)
+      # Relative richness: % of the best candidate
       combo[, richness_pct := 100 * richness / max(richness, na.rm = TRUE)]
       
-      ## Compute Pareto front ----
+      # Pareto front: candidates richer than all candidates with less effort
       setorder(combo, effort)
       combo[, pareto := FALSE]
       best <- -Inf
@@ -2558,6 +2548,8 @@ server <- function(input, output, session) {
     })
   })
   
+  ### Export ----
+  # Return button and .csv downloads of Tabs 2, 3 and 4
   observeEvent(input$return_multi_data, {
     assign("multi_optimum_data", multi_combo(), envir = .GlobalEnv)
   })
@@ -2565,6 +2557,7 @@ server <- function(input, output, session) {
     filename = function() paste0("SCORE_duty_cycle_", format(Sys.Date()), ".csv"),
     content  = function(file) {
       x <- copy(temporal_results())
+      # List columns (species) written as text
       list_cols <- names(x)[sapply(x, is.list)]
       for (cc in list_cols) set(x, j = cc, value = sapply(x[[cc]], function(v) paste(unlist(v), collapse = "; ")))
       fwrite(x, file)
@@ -2575,9 +2568,7 @@ server <- function(input, output, session) {
       g <- grid_results()
       fwrite(rbindlist(list(W1 = g$w1, W2 = g$w2, Combined = g$comb), idcol = "window_type", fill = TRUE), file)
     })
-  # output$dl_multi <- downloadHandler(
-  #   filename = function() paste0("SCORE_multi_optimum_", format(Sys.Date()), ".csv"),
-  #   content  = function(file) fwrite(multi_combo(), file))
+  # Tab 4 table with the autonomy (days) of each recorder for every candidate
   output$dl_multi <- downloadHandler(
     filename = function() paste0("SCORE_multi_optimum_", format(Sys.Date()), ".csv"),
     content  = function(file) {
@@ -2588,15 +2579,16 @@ server <- function(input, output, session) {
             floor(battery_specs$duration_h[i] / (effort_day_min / 60))]
       fwrite(x, file)
     })
-  # TAB 4 plots----
+  ### Plot ----
   
   gg_optimum <- reactive({
     dt <- multi_combo()
     req(dt)
+    # Row id, used to find the clicked point
     dt[, row_id := .I]
     message(Sys.time(), " multi optimum: building plot")
     
-    ## Recompute Pareto dominance for the plot ----
+    # Pareto front for the plot: points not dominated by any other point
     dt[, dominated := FALSE]
     for (i in seq_len(nrow(dt))) {
       dt$dominated[i] <- any(
@@ -2608,14 +2600,7 @@ server <- function(input, output, session) {
     dt[, pareto := !dominated]
     pareto_front <- dt[pareto == TRUE][order(effort)]
     
-    # durations <- battery_specs$duration_h
-    # codes     <- battery_specs$code
-    # 
-    # ###tooltips ----
-    # battery_tooltip <- function(eff_min) {
-    #   paste0("<br><br><b>Full battery sets needed:</b><br>",
-    #          paste0(codes, ": ", round((eff_min / 60) / durations, 2), collapse = "<br>"))
-    # }
+    # Hover text
     make_tooltip <- function(row, is_pareto = FALSE) {
       base <- paste0(
         if (is_pareto) "Local optimum<br>" else "",
@@ -2623,7 +2608,6 @@ server <- function(input, output, session) {
         "Mean daily richness: ", round(row$richness, 2), "<br>",
         "Species detected: ", row$n_species_detected, "<br>",
         "<b>Type:</b> ", row$window_type, "<br>",
-        # "Effort: ", row$effort, " min — ", round(row$effort / 60, 2), " h<br>"
         "Effort: ", round(row$effort_day_min / 60, 2), " h per day<br>"
       )
       
@@ -2640,20 +2624,15 @@ server <- function(input, output, session) {
         if (!is.na(row$start1_hour)) w1_info else "",
         if (!is.na(row$start2_hour)) w2_info else "",
         "Period: ", row$duty_period, " min<br><i>Click to see battery autonomy</i>"
-        # "Period: ", row$duty_period,
-        # if (is_pareto) battery_tooltip(row$effort) else ""
       )
     }
    
+    # Hover text of every point and of the front
     dt[,           tooltip        := mapply(make_tooltip, split(dt,           seq_len(nrow(dt))),           FALSE)]
     pareto_front[, tooltip_pareto := mapply(make_tooltip, split(pareto_front, seq_len(nrow(pareto_front))), TRUE)]
     
+    # All candidates (colour = window type) and Pareto front in red
     p <- ggplot(dt, aes(x = effort, y = richness_pct)) +
-      # geom_point(aes(color = window_type, shape = window_type, text = tooltip),
-      #            alpha = 0.7, size = 2) +
-      # geom_line(data = pareto_front, aes(group = 1), color = "red", linewidth = 0.5) +
-      # geom_point(data = pareto_front, aes(text = tooltip_pareto), color = "red", size = 2, alpha = 0.7) +
-      
       geom_point(aes(color = window_type, shape = window_type, text = tooltip, customdata = row_id),
                  alpha = 0.7, size = 2) +
       geom_line(data = pareto_front, aes(group = 1), color = "red", linewidth = 0.5) +
@@ -2669,7 +2648,7 @@ server <- function(input, output, session) {
     p
   })
   
-  # plotly_optimum <- reactive({ ggplotly(gg_optimum(), tooltip = "text") })
+  # Clicks on the plot select a schedule (customdata = row_id)
   plotly_optimum <- reactive({
     event_register(ggplotly(gg_optimum(), tooltip = "text", source = "multi"), "plotly_click")
   })
@@ -2681,14 +2660,17 @@ server <- function(input, output, session) {
     req("row_id" %in% names(d))
     d[row_id == as.integer(ev$customdata[1])]
   })
+  ### Battery autonomy of the clicked schedule ----
   output$battery_schedule <- renderUI({
     s <- clicked_schedule(); req(nrow(s) == 1)
+    # Short description of the clicked schedule
     w <- c(if (!is.na(s$start1_hour)) sprintf("window 1: start %s h, %s h", s$start1_hour, s$dur1_h),
            if (!is.na(s$start2_hour)) sprintf("window 2: start %s h, %s h", s$start2_hour, s$dur2_h))
     p(strong("Selected schedule: "), paste(w, collapse = "; "),
       sprintf("; 1 min every %s min; %.1f h of recording per day", s$duty_period, s$effort_day_min / 60))
   })
   
+  # Autonomy (days) = nominal battery life / hours recorded per day
   output$battery_table <- renderTable({
     s <- clicked_schedule(); req(nrow(s) == 1)
     h_day <- s$effort_day_min / 60
@@ -2700,6 +2682,7 @@ server <- function(input, output, session) {
       `Nominal battery life (h)`  = battery_specs$duration_h,
       `Autonomy (days)`           = floor(days),
       check.names = FALSE)
+    # Battery sets needed for the planned deployment (optional)
     if (isTruthy(input$deploy_days))
       out$`Battery sets for the deployment` <- ceiling(input$deploy_days / days)
     out$Settings <- battery_specs$settings
@@ -2712,17 +2695,20 @@ server <- function(input, output, session) {
     assign("ggplot_optimum", gg_optimum(), envir = .GlobalEnv)
   })
   
-  # TAB 6 SHARE RESULTS (SCORE preset) ----
+  ## Tab 6: Share results (SCORE preset) ----
+  # Species choices of the form
   observe({
     sp <- tryCatch(sort(unique(dt_raw()$species)), error = function(e) NULL)
     updateSelectizeInput(session, "ps_target_species", choices = sp, server = TRUE)
   })
   
+  # Coordinates entered in Tab 1, shown in the form
   output$ps_coords_app <- renderText({
     lat <- tryCatch(active_lat(), error = function(e) NA); lon <- tryCatch(active_lon(), error = function(e) NA)
     if (is.null(lat) || is.na(lat)) "no coordinates entered yet" else sprintf("lat %.4f, lon %.4f", lat, lon)
   })
   
+  # Form fields and preset ID (country_region_firstdate_Ndays)
   preset_meta <- reactive({
     dts <- as.Date(dt_raw()$date)
     code <- if (nzchar(input$ps_country)) unname(COUNTRIES[input$ps_country]) else "XX"
@@ -2742,6 +2728,7 @@ server <- function(input, output, session) {
       classifier = input$ps_classifier, classifier_version = input$ps_classifier_version, notes = input$ps_notes)
   })
   
+  # Analysis settings stored in the preset
   preset_settings <- reactive({
     list(grid_event = input$grid_event, grid_event2 = input$grid_event2, use_window2_grid = input$use_window2_grid,
          duty_duration = as.numeric(input$duty_duration),
@@ -2774,6 +2761,7 @@ server <- function(input, output, session) {
   # Full preset = results + form fields (instant)
   preset_obj <- reactive(add_preset_meta(preset_core(), preset_meta(), preset_settings()))
   
+  # Summary tables of the main panel
   output$ps_auto <- renderTable({
     req(multi_combo())
     p <- preset_obj()
@@ -2790,6 +2778,7 @@ server <- function(input, output, session) {
                 p$analysis$n_candidates, p$score_version))
   })
   
+  # Recommended schedule for each richness target
   output$ps_recs <- DT::renderDataTable({
     req(multi_combo())
     rec <- preset_obj()$results$recommended_schedules
@@ -2804,25 +2793,14 @@ server <- function(input, output, session) {
     }), fill = TRUE)
     DT::datatable(out, rownames = FALSE, options = list(dom = "t", paging = FALSE))
   })
-  tagList(downloadButton("download_preset", "Download SCORE preset (.zip)"),
-          helpText("The .zip contains the preset (.json) and the figures of Tabs 2-4."))
-  # tagList(downloadButton("download_preset", "Download SCORE preset (.zip)"),
-  #         helpText("The .zip contains the preset (.json) and the figures of Tabs 2-4."),
-  #         helpText("To share it, submit the .zip on ",
-  #                  tags$a(href = "https://github.com/Vogelwarte/bioacoustic-tools/issues/new/choose",
-  #                         target = "_blank", "GitHub"),
-  #                  " (Issues > 'Submit a SCORE preset') or send it by e-mail to ",
-  #                  tags$a(href = "mailto:amandine.serrurier@vogelwarte.ch", "amandine.serrurier@vogelwarte.ch"),
-  #                  "."))
-  # 
-  # output$ps_download_ui <- renderUI({
-  #   if (is.null(tryCatch(multi_combo(), error = function(e) NULL)))
-  #     return(helpText("Run the Multi-optimum analysis (Tab 4) to enable the download."))
-  #   tagList(downloadButton("download_preset", "Download SCORE preset (.zip)"),
-  #           helpText("The .zip contains the preset (.json) and the figures of Tabs 2-4.",
-  #                    "To share it, submit the .zip on GitHub (Issues > 'Submit a SCORE preset') or send it by e-mail."))
-  # })
-  
+  # Download button, shown once Tab 4 has run
+  output$ps_download_ui <- renderUI({
+    if (is.null(tryCatch(multi_combo(), error = function(e) NULL)))
+      return(helpText("Run the Multi-optimum analysis (Tab 4) to enable the download."))
+    tagList(downloadButton("download_preset", "Download SCORE preset (.zip)"),
+            helpText("The .zip contains the preset (.json) and the figures of Tabs 2-4."))
+  })
+
   # Figures of the app, saved in the preset .zip (skipped if the tab was not run)
   preset_plots <- function() {
     get_plot <- function(f) tryCatch(f(), error = function(e) NULL)
@@ -2834,6 +2812,7 @@ server <- function(input, output, session) {
          multi_optimum             = get_plot(gg_optimum))
   }
   
+  # .zip = preset (.json) + figures of Tabs 2-4
   output$download_preset <- downloadHandler(
     filename = function() paste0("SCORE_preset_", preset_meta()$preset_id, ".zip"),
     content  = function(file) {
@@ -2842,15 +2821,17 @@ server <- function(input, output, session) {
     },
     contentType = "application/zip"
   )
-  # TAB 5  TARGET SPECIES ACTIVITY ----
+  ## Tab 5: Target species activity ----
   
-  ## Populate species selector from current dataset ----
+  # Species choices
   observe({
     req(dt_raw())
     updateSelectizeInput(session, "target_species",
                          choices = sort(unique(dt_raw()$species)), server = TRUE)
   })
   
+  # Detections of the target species kept by each duty cycle (24 h recording),
+  # counted per date and time bin
   target_result <- eventReactive(input$run_target, {
     
     req(dt_raw(), input$target_species)
@@ -2860,6 +2841,7 @@ server <- function(input, output, session) {
     recs <- unique(dt$recorder)
     solar_dt <- setDT(solar_table())
     
+    # Detections of the target species, binned by time of day
     sp <- dt[species %in% input$target_species]
     sp[, date := as.Date(date)]
     
@@ -2868,12 +2850,13 @@ server <- function(input, output, session) {
     
     time_levels <- seq(0, 24 * 60 - time_bin_min, by = time_bin_min)
     
-    ## Full grid of date × time_bin (ensures zeros are explicit) ----
+    # All dates x time bins, so that empty bins show as 0
     grid <- CJ(
       date     = seq(min(sp$date), max(sp$date), by = "day"),
       time_bin = time_levels
     )
     
+    # Duty cycles to compare (one animation frame each)
     periods <- seq(input$target_period_min, input$target_period_max,
                    by = input$target_period_step)
     
@@ -2886,13 +2869,14 @@ server <- function(input, output, session) {
         p <- periods[i]
         incProgress(1 / length(periods), detail = paste(i, "/", length(periods)))
         
+        # Schedule of this duty cycle (24 h, all recorders)
         sched_rec_list <- lapply(recs, function(r) {
           sun_r  <- solar_dt[recorder == r]
           sched_r <- create_sun_duty_schedule(
             sun_table           = sun_r,
             period              = p,
             duty_duration       = input$target_duty_duration,
-            nb_duty             = input$target_nb_duty,
+            nb_duty             = 1,
             start_event         = "dawn",
             end_event           = "dusk",
             extend_before_hours = 1,
@@ -2905,10 +2889,11 @@ server <- function(input, output, session) {
         
         sched <- rbindlist(sched_rec_list)
         
-        ## Filter species detections to scheduled blocks ----
+        # Detections inside the recording blocks
         sp_sched <- sched[sp, on = .(date, start_min <= minute_of_day, end_min >= minute_of_day),
                           nomatch = 0]
         
+        # Detections per date and time bin; empty bins = 0
         counts <- sp_sched[, .(n = .N), by = .(date, time_bin)]
         counts <- merge(grid, counts, by = c("date","time_bin"), all.x = TRUE)
         counts[is.na(n), n := 0]
@@ -2918,6 +2903,7 @@ server <- function(input, output, session) {
       }
     })
     
+    # Frames ordered by cycle length, hover text
     heatmap_dt <- rbindlist(all_heatmaps)
     heatmap_dt[, period_label := factor(period_label,
                                         levels = paste0("1/", sort(unique(period_num))))]
@@ -2936,11 +2922,12 @@ server <- function(input, output, session) {
     assign("target_species_data", target_result(), envir = .GlobalEnv)
   })
   
-  ## Animated plotly heatmap ----
+  # Heatmap animated over the duty cycles
   gg_target <- reactive({
     heatmap_dt <- target_result()
     req(heatmap_dt)
     
+    # Same colour scale for all frames
     global_max <- max(heatmap_dt$n, na.rm = TRUE)
     pal <- c("grey89", hcl.colors(1000, "Berlin"))
     
@@ -2970,7 +2957,7 @@ server <- function(input, output, session) {
       config(displaylogo = FALSE, modeBarButtonsToRemove = c("select2d","lasso2d"))
   })
   
-  ## gg_target already returns a plotly object — render directly without ggplotly() ----
+  # gg_target() is already a plotly object
   output$target_heatmap <- renderPlotly({ gg_target() })
   
   observeEvent(input$return_target, {
