@@ -29,6 +29,24 @@ need_cols <- function(dt, cols, context = "data") {
   invisible(TRUE)
 }
 
+# Clear message instead of an R error when a numeric setting is empty,
+# Min > Max or Step <= 0 (what = name of the setting shown to the user)
+check_range <- function(min, max, step, what) {
+  filled <- function(x) length(x) == 1 && !is.na(x)
+  validate(need(filled(min) && filled(max) && filled(step),
+                paste0(what, ": please fill in Min, Max and Step.")))
+  validate(need(min <= max, paste0(what, ": Min must be smaller than or equal to Max.")),
+           need(step > 0,   paste0(what, ": Step must be greater than 0.")))
+  invisible(TRUE)
+}
+
+# Clear message when the filters of Tab 1 leave no detection
+check_data <- function(dt) {
+  validate(need(!is.null(dt) && nrow(dt) > 0,
+                "No detections left after filtering. Check the filters in Tab 1 (confidence, dates, sites, recorders, species)."))
+  invisible(TRUE)
+}
+
 # ---- File path utilities ----
 
 # Normalise BirdNET Begin.Path: convert backslashes to forward slashes and

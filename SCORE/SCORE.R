@@ -1236,10 +1236,10 @@ server <- function(input, output, session) {
       read.csv(input$species_file$datapath)
     }
     
-    validate(
-      need("species" %in% names(species_table),
-           "The uploaded file must contain a column named 'species'.")
-    )
+    if (!"species" %in% names(species_table)) {
+      showNotification("The species list must contain a column named 'species'.", type = "error", duration = 8)
+      return()
+    }
     
     # Clean the names: trimmed, unique, no empty values
     species_to_select <- species_table$species
@@ -1307,6 +1307,7 @@ server <- function(input, output, session) {
   # Preview table (first 20 rows)
   output$table_preview <- renderTable({
     req(dt_raw())
+    check_data(dt_raw())
     head(dt_raw(), 20)
   })
   
@@ -1314,8 +1315,13 @@ server <- function(input, output, session) {
   ### Coordinates and solar events ----
   # Coordinate file (one row per recorder)
   coord_multiple <- reactive({
-    req(input$coord_mode == "multiple", input$coord_file)
-    read_coord_file(input$coord_file$datapath, input$coord_file$name)
+    req(input$coord_mode == "multiple")
+    validate(need(input$coord_file, "Upload a coordinate file in Tab 1, or choose 'Single coordinates'."))
+    coords <- read_coord_file(input$coord_file$datapath, input$coord_file$name)
+    validate(need(!is.null(coords), "Coordinate file: use a .csv, .txt or .xlsx file."),
+             need(all(c("recorder", "latitude", "longitude") %in% names(coords)),
+                  "The coordinate file must contain the columns: recorder, latitude, longitude."))
+    coords
   })
   
   # Coordinates used for the schedule preview and the preset (first row of the file in multiple mode)
@@ -1339,6 +1345,7 @@ server <- function(input, output, session) {
       # One coordinate pair for all dates
       lat <- input$single_lat
       lon <- input$single_lon
+      validate(need(isTruthy(lat) && isTruthy(lon), "Please enter the latitude and longitude in Tab 1."))
       solar_list <- lapply(dates_unique, function(d) {
         sun <- getSunlightTimes(date = as.Date(d), lat = lat, lon = lon,
                                 keep = c("dawn","sunrise","sunset","dusk"), tz = input$timezone)
@@ -1355,6 +1362,14 @@ server <- function(input, output, session) {
     
     comb <- unique(dt[, .(recorder, date)])
     comb <- merge(comb, coords, by = "recorder", all.x = TRUE)
+    # Recorders without coordinates
+    no_coord <- unique(comb[is.na(latitude) | is.na(longitude), recorder])
+    validate(need(length(no_coord) == 0,
+                  if (identical(no_coord, "global"))
+                    "Multiple coordinates need recorder names: apply 'Parse path' in Tab 1 (Recorder column)."
+                  else paste0("Missing coordinates for: ", paste(head(no_coord, 10), collapse = ", "),
+                              if (length(no_coord) > 10) ", ..." else "",
+                              ". Recorder names in the coordinate file must match those of the path parsing.")))
     
     solar_list <- lapply(seq_len(nrow(comb)), function(i) {
       sun <- getSunlightTimes(date = as.Date(comb$date[i]),
@@ -1373,6 +1388,7 @@ server <- function(input, output, session) {
   # Left: daily recording window(s) and solar events of today
   output$sun_plot <- renderPlot({
     req(input$start_event, input$end_event, input$extend_before, input$extend_after)
+    validate(need(isTruthy(active_lat()) && isTruthy(active_lon()), "Please enter the coordinates in Tab 1."))
     showNotification("Schedule preview updated", type = "message", duration = 1)
     
     # Solar events of today at the study coordinates, in minutes after midnight
@@ -1440,7 +1456,8 @@ server <- function(input, output, session) {
   
   # Right: recording blocks of each duty cycle
   output$duty_plot <- renderPlot({
-    req(input$period_min, input$period_max, input$period_step, input$duty_duration)
+    check_range(input$period_min, input$period_max, input$period_step, "Duty cycles")
+    validate(need(isTruthy(input$duty_duration) && input$duty_duration > 0, "Duty duration: please enter a value > 0."))
     
     periods       <- seq(input$period_min, input$period_max, by = input$period_step)
     duty_duration <- input$duty_duration
@@ -1488,7 +1505,11 @@ server <- function(input, output, session) {
   
   temporal_results <- eventReactive(input$run_temporal, {
     
-    req(input$period_step > 0)
+    check_range(input$period_min, input$period_max, input$period_step, "Duty cycles")
+    validate(need(isTruthy(input$duty_duration) && input$duty_duration > 0, "Duty duration: please enter a value > 0."),
+             need(isTruthy(input$duty_duration) && input$duty_duration <= input$period_min,
+                  "Duty duration must not be longer than Min cycle."),
+             need(isTruthy(input$B_temporal) && input$B_temporal >= 1, "Bootstrap: please enter at least 1."))
     message(Sys.time(), " temporal rarefaction: start")
     
     # Cycle lengths to test (same duty duration for all)
@@ -1498,6 +1519,7 @@ server <- function(input, output, session) {
     
     local_dt <- dt_raw()
     req(local_dt)
+    check_data(local_dt)
     
     # 1. Schedules: window 1 (+ window 2) cut into duty-cycle blocks, per recorder
     withProgress(message = "Creating schedules...", value = 0, {
@@ -1802,6 +1824,8 @@ server <- function(input, output, session) {
   gg_missed <- reactive({
     req(values$missed_summary)
     missed_summary <- values$missed_summary
+    validate(need(nrow(missed_summary) > 0,
+                  "No species missed: all species detected with the shortest cycle are also detected with every cycle tested."))
     period_min  <- min(missed_summary$period)
     period_max  <- max(missed_summary$period)
     period_step <- unique(diff(sort(unique(missed_summary$period))))[1]
@@ -1847,8 +1871,8 @@ server <- function(input, output, session) {
   
   output$grid_preview <- DT::renderDataTable({
     
-    req(input$grid_start_min, input$grid_start_max, input$grid_start_step,
-        input$grid_dur_min,   input$grid_dur_max,   input$grid_dur_step)
+    check_range(input$grid_start_min, input$grid_start_max, input$grid_start_step, "Window 1, start offset")
+    check_range(input$grid_dur_min,   input$grid_dur_max,   input$grid_dur_step,   "Window 1, duration")
     
     # All windows tested (start offset x duration), in hours
     starts <- seq(input$grid_start_min, input$grid_start_max, by = input$grid_start_step)
@@ -1861,8 +1885,8 @@ server <- function(input, output, session) {
     design[, Start   := sprintf("Start = Reference event %+.1f h", start_offset_h)]
     
     if (isTRUE(input$use_window2_grid)) {
-      req(input$grid_start_min2, input$grid_start_max2, input$grid_start_step2,
-          input$grid_dur_min2,   input$grid_dur_max2,   input$grid_dur_step2)
+      check_range(input$grid_start_min2, input$grid_start_max2, input$grid_start_step2, "Window 2, start offset")
+      check_range(input$grid_dur_min2,   input$grid_dur_max2,   input$grid_dur_step2,   "Window 2, duration")
       # W2 windows shown next to the W1 windows (preview only)
       starts2 <- seq(input$grid_start_min2, input$grid_start_max2, by = input$grid_start_step2)
       durs2   <- seq(input$grid_dur_min2,   input$grid_dur_max2,   by = input$grid_dur_step2)
@@ -1896,14 +1920,16 @@ server <- function(input, output, session) {
   
   # Number of designs
   output$grid_summary <- renderUI({
-    req(input$grid_start_min, input$grid_start_max, input$grid_start_step,
-        input$grid_dur_min,   input$grid_dur_max,   input$grid_dur_step)
+    check_range(input$grid_start_min, input$grid_start_max, input$grid_start_step, "Window 1, start offset")
+    check_range(input$grid_dur_min,   input$grid_dur_max,   input$grid_dur_step,   "Window 1, duration")
     
     n_starts <- length(seq(input$grid_start_min, input$grid_start_max, by = input$grid_start_step))
     n_durs   <- length(seq(input$grid_dur_min,   input$grid_dur_max,   by = input$grid_dur_step))
     n_total  <- n_starts * n_durs
     
     if (isTRUE(input$use_window2_grid)) {
+      check_range(input$grid_start_min2, input$grid_start_max2, input$grid_start_step2, "Window 2, start offset")
+      check_range(input$grid_dur_min2,   input$grid_dur_max2,   input$grid_dur_step2,   "Window 2, duration")
       n_starts2 <- length(seq(input$grid_start_min2, input$grid_start_max2, by = input$grid_start_step2))
       n_durs2   <- length(seq(input$grid_dur_min2,   input$grid_dur_max2,   by = input$grid_dur_step2))
       n_total   <- n_total + n_starts2 * n_durs2
@@ -1922,8 +1948,17 @@ server <- function(input, output, session) {
   
   grid_results <- eventReactive(input$run_grid, {
     
+    check_range(input$grid_start_min, input$grid_start_max, input$grid_start_step, "Window 1, start offset")
+    check_range(input$grid_dur_min,   input$grid_dur_max,   input$grid_dur_step,   "Window 1, duration")
+    if (isTRUE(input$use_window2_grid)) {
+      check_range(input$grid_start_min2, input$grid_start_max2, input$grid_start_step2, "Window 2, start offset")
+      check_range(input$grid_dur_min2,   input$grid_dur_max2,   input$grid_dur_step2,   "Window 2, duration")
+      validate(need(isTruthy(input$top_n_combined) && input$top_n_combined >= 1,
+                    "Keep top combined windows: please enter at least 1."))
+    }
     dt <- copy(dt_raw())
     req(dt)
+    check_data(dt)
     
     withProgress(message = "Building grid...", value = 0, {
       
@@ -2176,7 +2211,8 @@ server <- function(input, output, session) {
    
     # Isolines every 5%, tiles, axis breaks every 0.5 h and grid lines between tiles
     p <- ggplot(df, aes(x = start_off_h, y = duration_h)) +
-      geom_contour(aes(z = richness_pct), binwidth = 5, color = "grey89", linewidth = 0.2, show.legend= TRUE) +
+      (if (uniqueN(df$richness_pct) > 1)   # isolines only if richness varies between windows
+        geom_contour(aes(z = richness_pct), binwidth = 5, color = "grey89", linewidth = 0.2, show.legend= TRUE)) +
 
       geom_tile(aes(fill = richness_pct, text = tooltip), color = "grey89", linewidth = 0.5) +
       scale_fill_scico(palette = "oslo", name = "Relative richness [%]", direction = -1) +
@@ -2238,7 +2274,8 @@ server <- function(input, output, session) {
       "<br>Species: ",      n_species_detected)]
     
     p <- ggplot(df, aes(x = start_off_h, y = duration_h)) +
-      geom_contour(aes(z = richness_pct), binwidth = 5, color = "grey70", linewidth = 0.2) +
+      (if (uniqueN(df$richness_pct) > 1)
+        geom_contour(aes(z = richness_pct), binwidth = 5, color = "grey70", linewidth = 0.2)) +
       geom_tile(aes(fill = richness_pct, text = tooltip), color = "grey89", linewidth = 0.5) +
       scale_fill_scico(palette = "bilbao", name = "Relatice richness [%]", direction = -1) +
       labs(x = paste0("Start offset relative to ", input$grid_event2, " [hours]"),
@@ -2346,7 +2383,8 @@ server <- function(input, output, session) {
   
   multi_combo <- eventReactive(input$run_multi, {
 
-    req(values$summary_richness, values$grid_results, values$schedules)
+    validate(need(!is.null(values$schedules) && !is.null(values$summary_richness), "Run Tab 2 (Duty cycle) first."),
+             need(!is.null(values$grid_results), "Run Tab 3 (Time window) first."))
     message(Sys.time(), " multi_combo: start")
     
     summary_richness <- values$summary_richness
@@ -2363,6 +2401,7 @@ server <- function(input, output, session) {
     
     dt      <- copy(dt_raw())
     req(dt)
+    check_data(dt)
     dt[, date := as.Date(date)]
     # Settings and dates of the run copied to the global environment
     assign("multi_params", reactiveValuesToList(input), envir = .GlobalEnv)   # all settings, used by dev/SAVE_SCORE_RUNS.R
@@ -2834,7 +2873,12 @@ server <- function(input, output, session) {
   # counted per date and time bin
   target_result <- eventReactive(input$run_target, {
     
-    req(dt_raw(), input$target_species)
+    req(dt_raw())
+    validate(need(length(input$target_species) > 0, "Select at least one target species."))
+    check_range(input$target_period_min, input$target_period_max, input$target_period_step, "Cycles")
+    validate(need(isTruthy(input$target_duty_duration) && input$target_duty_duration > 0 &&
+                    input$target_duty_duration <= input$target_period_min,
+                  "Duty duration: enter a value > 0 and not longer than Cycle min."))
     message(Sys.time(), " target species: start")
     
     dt   <- copy(dt_raw())
