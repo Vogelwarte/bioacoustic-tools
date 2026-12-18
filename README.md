@@ -1,10 +1,10 @@
 # Bioacoustic tools
 
-This repository hosts a suite of Shiny web applications for analyzing, filtering, visualizing, and optimizing bird detection results produced by the [BirdNET](https://github.com/kahst/BirdNET-Analyzer) algorithm. Together they cover the full workflow: preparing files, filtering and exploring detections, checking recording coverage, visualizing spectrograms, studying phenology, and optimizing recording schedules.
+This repository hosts a suite of Shiny web applications for analyzing, filtering, visualizing, and optimizing bird detection results produced by the [BirdNET](https://github.com/kahst/BirdNET-Analyzer) algorithm. Together they cover the full workflow: preparing files, filtering and exploring detections, checking recording coverage, visualizing spectrograms, studying phenology, and optimizing recording schedules. For those who prefer not to install or use R, it also includes BRUBRU, an Excel tool for exploring, filtering and listening to BirdNET detections.
 
 **Note:** these applications are independent third-party tools, developed and maintained separately from BirdNET. They are designed to work with BirdNET output files but are not affiliated with or endorsed by the BirdNET developers.
 
-Works on Windows, macOS, and Linux.
+Works on Windows, macOS, and Linux. BRUBRU: Windows only.
 
 ## Contents
 
@@ -16,6 +16,7 @@ Works on Windows, macOS, and Linux.
 - [SPECTRO](#spectro--spectrograms--audio-playback)
 - [PHENOLOGY](#phenology--temporal-activity-patterns)
 - [SCORE](#score--sampling-coverage-optimizer-for-recording-effort)
+- [BRUBRU](#brubru--birdnet-results-unlocked-browse--review--understand)
 - [Input files structure](#input-files-structure)
 - [Common functions](#common-functions)
 - [Contributors & acknowledgments](#contributors--acknowledgments)
@@ -30,6 +31,7 @@ Works on Windows, macOS, and Linux.
 | **SPECTRO** | Browses detections, generates spectrograms, plays matching audio | — |
 | **PHENOLOGY** | Temporal activity graphs (phenology) with sunrise/sunset overlays | [PhenoApp_V1](https://vogelwarte.shinyapps.io/PhenoApp_V1/) |
 | **SCORE** | Evaluates and optimizes recording schedules (duty cycle, time window) against species richness | [SCORE_online](https://vogelwarte.shinyapps.io/SCORE_online) |
+| **BRUBRU** | Excel tool: explores, filters (by confidence threshold), and visualizes BirdNET detections in dashboards; plays audio | — |
 
 Each app lives in its own folder (same name, all-caps) and can be run independently — you don't need to run them in order, except that **RENAME** is usually a good first step if your files don't yet follow the expected naming convention.
 
@@ -38,6 +40,7 @@ Each app lives in its own folder (same name, all-caps) and can be run independen
 - R (version 4.1 or higher)
 - RStudio (recommended)
 - External dependencies for some apps: FFmpeg (MP3/FLAC support), Audacity (optional, for audio editing)
+- BRUBRU only: Microsoft Excel 2016 or newer (Windows desktop version); no R needed
 
 Each app lists its own required R packages below — most install automatically via `pacman` the first time the app runs.
 
@@ -200,11 +203,30 @@ SCORE is the most extensive app of the suite, with a detailed tab-by-tab guide (
 
 ---
 
+## BRUBRU — BirdNET Results Unlocked: Browse · Review · Understand
+
+**Why BRUBRU:** for users who prefer not to install or use R.
+
+An Excel workbook (`.xlsm`, built with Power Query and VBA) for exploring BirdNET results: import one results file, generate dashboards of detections per species, site and date, filter by species-specific confidence thresholds, and play the audio behind each detection.
+
+**Requirements**
+- Microsoft Excel 2016 or newer, **Windows desktop version** (not Excel for the web or macOS)
+- Macros enabled
+
+**Usage**
+1. If Excel blocks the macros of the downloaded file, in File Explorer right-click the file → **Properties** → tick **Unblock**. Open the BRUBRU `.xlsm` file in Excel and click **Enable Content** if asked.
+2. Start in the **INFO-README** worksheet, then follow the **Settings** worksheet from top to bottom.
+
+A detailed guide (including screenshots) is available in **`BRUBRU/README.md`**.
+
+---
+
 ## Input files structure
 
 Expected input files:
 - Detection results: `*.BirdNET.selection.table.txt` or compiled selection tables: `*BirdNET_SelectionTable.txt`
 - Audio files: `*.wav`, `*.WAV`, `*.mp3`, `*.flac` (in matching folder structure)
+- BRUBRU: one BirdNET results file (`.csv` or `.txt`, BirdNET 2.4 or 3.0; some other format variations are accepted — see `BRUBRU/README.md`); site, date and time are read from filenames following the structure `Site_YYYYMMDD_HHMMSS.ext` (any audio extension, e.g. `.wav`)
 
 ## Common functions
 
@@ -219,7 +241,7 @@ Some of the Shiny Apps are available online. You can access these different Apps
 
 ## Contributors & acknowledgments
 
-Contributions: Amandine Serrurier, Jean-Nicolas Pradervand & Christophe Sahli
+Contributions: Amandine Serrurier, Jean-Nicolas Pradervand & Christophe Sahli; BRUBRU: Anna Wróbel
 MIT License © 2026 vogelwarte.ch
 
 This application is designed to work with output from [BirdNET](https://github.com/kahst/BirdNET-Analyzer), a powerful AI-based bird sound identification system developed by the K. Lisa Yang Center for Conservation Bioacoustics at the Cornell Lab of Ornithology.
